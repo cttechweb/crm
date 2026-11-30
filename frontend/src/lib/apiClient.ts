@@ -124,6 +124,9 @@ async function waitForAuthState(timeoutMs: number = 3000): Promise<void> {
   }
 }
 
+let anonSignInPromise: Promise<any> | null = null;
+let anonSignInCooldownUntil = 0;
+
 /**
  * Safely retrieves current Firebase ID token without throwing (for non-required calls)
  */
@@ -133,14 +136,30 @@ async function getFirebaseIdToken(): Promise<string | null> {
     await waitForAuthState(2000);
     let currentUser = auth?.currentUser;
 
-    // Firebase Auth Bridge: If no active Firebase session, sign in anonymously to obtain a genuine Google-signed RSA token
-    if (!currentUser && auth) {
-      try {
-        const { signInAnonymously } = await import('firebase/auth');
-        const userCred = await signInAnonymously(auth);
-        currentUser = userCred.user;
-      } catch (anonErr) {
-        console.warn('Anonymous Firebase auth bridge:', anonErr);
+    // Firebase Auth Bridge: If no active Firebase session and not on the login screen,
+    // obtain a genuine Google-signed RSA token with single-flight deduplication and rate-limit cooldown.
+    const isLoginPage = typeof window !== 'undefined' && (window.location.pathname === '/login' || window.location.pathname === '/');
+    const now = Date.now();
+
+    if (!currentUser && auth && !isLoginPage && now > anonSignInCooldownUntil) {
+      if (!anonSignInPromise) {
+        anonSignInPromise = (async () => {
+          try {
+            const { signInAnonymously } = await import('firebase/auth');
+            const userCred = await signInAnonymously(auth);
+            return userCred.user;
+          } catch {
+            // If rate-limited by Google, back off for 60 seconds without spamming console
+            anonSignInCooldownUntil = Date.now() + 60000;
+            return null;
+          } finally {
+            anonSignInPromise = null;
+          }
+        })();
+      }
+      const anonUser = await anonSignInPromise;
+      if (anonUser) {
+        currentUser = anonUser;
       }
     }
 
