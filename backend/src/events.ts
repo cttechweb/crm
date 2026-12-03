@@ -501,3 +501,166 @@ async function handleQuoteEvent(
     201
   );
 }
+
+export interface EcommerceWebhookResult {
+  success: boolean;
+  channel?: 'service_binding' | 'http';
+  statusCode?: number;
+  attempts: number;
+  error?: string;
+}
+
+const NON_RETRYABLE_STATUS_CODES = new Set([400, 401, 403, 404, 422]);
+
+/**
+ * Shared outbound webhook dispatcher (CRM -> E-commerce Website).
+ * Retries transient network/5xx failures without repeating CRM database mutations.
+ */
+export async function dispatchWebhookToEcommerce(
+  env: Env,
+  payload: Record<string, any>,
+  logLabel: string,
+  options?: { maxAttempts?: number; retryDelaysMs?: number[]; fetchImpl?: typeof fetch }
+): Promise<EcommerceWebhookResult> {
+  const secret = env.CRM_API_KEY?.trim();
+  if (!secret) {
+    console.error(`[${logLabel}] Website synchronization skipped: CRM_API_KEY is not configured.`);
+    return {
+      success: false,
+      attempts: 0,
+      error: 'CRM_API_KEY is not configured on CRM worker',
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${secret}`,
+    'X-CRM-Signature': secret,
+  };
+  if (payload.idempotency_key) {
+    headers['X-Idempotency-Key'] = String(payload.idempotency_key);
+  }
+
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
+  const retryDelaysMs = options?.retryDelaysMs ?? [150, 350];
+  const httpFetch = options?.fetchImpl ?? fetch;
+  const serializedBody = JSON.stringify(payload);
+  const ecomBaseUrl =
+    env.ECOMMERCE_API_URL?.trim() ||
+    (!env.ECOMMERCE_SERVICE ? 'https://cooltech-api-worker.ctauhweb.workers.dev' : '');
+
+  let lastStatus: number | undefined;
+  let lastError = 'Unknown synchronization error';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let shouldAbortRetries = false;
+
+    // 1. Try Cloudflare Service Binding first (worker-to-worker)
+    if (env.ECOMMERCE_SERVICE) {
+      try {
+        const res = await env.ECOMMERCE_SERVICE.fetch(
+          new Request('https://cooltech-api-worker/api/webhooks/crm', {
+            method: 'POST',
+            headers,
+            body: serializedBody,
+            signal: AbortSignal.timeout(6000),
+          })
+        );
+
+        if (res.ok) {
+          return {
+            success: true,
+            channel: 'service_binding',
+            statusCode: res.status,
+            attempts: attempt,
+          };
+        }
+
+        const errText = await res.text().catch(() => '');
+        lastStatus = res.status;
+        lastError = `HTTP ${res.status}: ${errText.slice(0, 200)}`;
+        console.error(
+          `[${logLabel}] Attempt ${attempt}/${maxAttempts} ECOMMERCE_SERVICE error (HTTP ${res.status}):`,
+          errText.slice(0, 300)
+        );
+
+        if (NON_RETRYABLE_STATUS_CODES.has(res.status)) {
+          shouldAbortRetries = true;
+        }
+      } catch (sbErr: unknown) {
+        const msg = sbErr instanceof Error ? sbErr.message : String(sbErr);
+        lastError = msg;
+        console.warn(
+          `[${logLabel}] Attempt ${attempt}/${maxAttempts} ECOMMERCE_SERVICE exception:`,
+          msg
+        );
+      }
+    }
+
+    // 2. HTTP Fallback (only if not blocked by a deterministic 4xx client error and URL is available)
+    if (!shouldAbortRetries && ecomBaseUrl) {
+      try {
+        const httpRes = await httpFetch(`${ecomBaseUrl.replace(/\/$/, '')}/api/webhooks/crm`, {
+          method: 'POST',
+          headers,
+          body: serializedBody,
+          signal: AbortSignal.timeout(6000),
+        });
+
+        if (httpRes.ok) {
+          return {
+            success: true,
+            channel: 'http',
+            statusCode: httpRes.status,
+            attempts: attempt,
+          };
+        }
+
+        const errText = await httpRes.text().catch(() => '');
+        lastStatus = httpRes.status;
+        lastError = `HTTP ${httpRes.status}: ${errText.slice(0, 200)}`;
+        console.error(
+          `[${logLabel}] Attempt ${attempt}/${maxAttempts} HTTP fallback error (HTTP ${httpRes.status}):`,
+          errText.slice(0, 300)
+        );
+
+        if (NON_RETRYABLE_STATUS_CODES.has(httpRes.status)) {
+          shouldAbortRetries = true;
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastError = msg;
+        console.error(
+          `[${logLabel}] Attempt ${attempt}/${maxAttempts} HTTP fallback exception:`,
+          msg
+        );
+      }
+    }
+
+    if (shouldAbortRetries) {
+      return {
+        success: false,
+        statusCode: lastStatus,
+        attempts: attempt,
+        error: lastError,
+      };
+    }
+
+    if (attempt < maxAttempts) {
+      const delay = retryDelaysMs[attempt - 1] ?? 250;
+      if (delay > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  console.error(
+    `[${logLabel}] Website synchronization failed after ${maxAttempts} attempt(s): ${lastError}`
+  );
+  return {
+    success: false,
+    statusCode: lastStatus,
+    attempts: maxAttempts,
+    error: lastError,
+  };
+}

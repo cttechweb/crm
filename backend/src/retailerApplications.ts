@@ -15,6 +15,7 @@ import { Hono } from 'hono';
 import type { Env, AppVariables, RetailerApplicationRow } from './types.ts';
 import { authMiddleware } from './auth.ts';
 import { createSystemNotification } from './notifications.ts';
+import { dispatchWebhookToEcommerce, type EcommerceWebhookResult } from './events.ts';
 
 export const retailerApplicationsApp = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -200,68 +201,28 @@ retailerApplicationsApp.get('/:id', async (c) => {
 /**
  * Helper to dispatch retailer approval or rejection to cooltechuae website backend
  */
-async function dispatchStatusToEcommerce(
+export async function dispatchStatusToEcommerce(
   env: Env,
   websiteAppId: string,
   crmRecordId: string,
   status: 'approved' | 'rejected',
-  notes: string | null
-): Promise<{ success: boolean; error?: string }> {
+  notes: string | null,
+  reviewer?: string | null
+): Promise<EcommerceWebhookResult> {
+  const eventName = status === 'approved' ? 'retailer.application.approved' : 'retailer.application.rejected';
   const payload = {
-    event: status === 'approved' ? 'retailer.application.approved' : 'retailer.application.rejected',
-    event_type: status === 'approved' ? 'retailer.application.approved' : 'retailer.application.rejected',
+    event: eventName,
+    event_type: eventName,
     entity_id: websiteAppId,
     crm_record_id: crmRecordId,
     status,
     notes,
+    reviewer: reviewer || undefined,
+    idempotency_key: `crm:retailer_application:${crmRecordId}:${status}`,
+    timestamp: new Date().toISOString(),
   };
 
-  const secret = env.CRM_API_KEY?.trim() || 'cooltech_local_dev_secret_key_2026';
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${secret}`,
-    'X-CRM-Signature': secret,
-  };
-
-  // 1. Try Cloudflare Service Binding first (fastest, direct worker-to-worker)
-  if (env.ECOMMERCE_SERVICE) {
-    try {
-      const res = await env.ECOMMERCE_SERVICE.fetch(
-        new Request('https://cooltech-api-worker/api/webhooks/crm', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(6000),
-        })
-      );
-      if (res.ok) {
-        return { success: true };
-      }
-    } catch (sbErr) {
-      console.warn('[CRM Retailer Applications] Service binding dispatch failed, falling back to HTTP:', sbErr);
-    }
-  }
-
-  // 2. HTTP Fallback to live public endpoint
-  try {
-    const ecomBaseUrl = env.ECOMMERCE_API_URL || 'https://cooltech-api-worker.ctauhweb.workers.dev';
-    const httpRes = await fetch(`${ecomBaseUrl.replace(/\/$/, '')}/api/webhooks/crm`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(6000),
-    });
-
-    if (httpRes.ok) {
-      return { success: true };
-    }
-    const errText = await httpRes.text().catch(() => '');
-    return { success: false, error: `HTTP ${httpRes.status}: ${errText}` };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error('[CRM Retailer Applications] Error dispatching status to e-commerce worker:', msg);
-    return { success: false, error: msg };
-  }
+  return dispatchWebhookToEcommerce(env, payload, 'CRM Retailer Applications');
 }
 
 /**
@@ -315,7 +276,20 @@ retailerApplicationsApp.post('/:id/approve', async (c) => {
 
     // Outbound Dispatch: Synchronize approved status to website backend (cooltech-api-worker)
     const targetWebsiteAppId = existing.website_application_id || existing.id;
-    await dispatchStatusToEcommerce(c.env, targetWebsiteAppId, existing.id, 'approved', reviewNotes);
+    const syncResult = await dispatchStatusToEcommerce(
+      c.env,
+      targetWebsiteAppId,
+      existing.id,
+      'approved',
+      reviewNotes,
+      reviewerName
+    );
+    if (!syncResult.success) {
+      console.error(
+        `[Retailer Approval] CRM approved application '${existing.id}', but website synchronization failed:`,
+        syncResult.error
+      );
+    }
 
     const updated = await db
       .prepare('SELECT * FROM retailer_applications WHERE id = ? LIMIT 1')
@@ -333,12 +307,23 @@ retailerApplicationsApp.post('/:id/approve', async (c) => {
         companyName: updated?.company_name,
         tradeLicenseNumber: updated?.trade_license_number,
         reviewer: reviewerName,
+        websiteSynced: syncResult.success,
       },
     }).catch((err) => console.warn('[Retailer Approval] System notification error:', err));
 
     return c.json({
       success: true,
-      message: 'Retailer application successfully approved and synchronized with website.',
+      crm_updated: true,
+      website_sync: {
+        synced: syncResult.success,
+        channel: syncResult.channel || null,
+        status_code: syncResult.statusCode ?? null,
+        attempts: syncResult.attempts,
+        error: syncResult.success ? null : (syncResult.error || 'Website synchronization failed'),
+      },
+      message: syncResult.success
+        ? 'Retailer application successfully approved and synchronized with website.'
+        : 'Retailer application approved in CRM, but website synchronization failed.',
       application: formatRetailerApplication(updated),
     });
   } catch (err: unknown) {
@@ -405,7 +390,20 @@ retailerApplicationsApp.post('/:id/reject', async (c) => {
 
     // Outbound Dispatch: Synchronize rejected status to website backend (cooltech-api-worker)
     const targetWebsiteAppId = existing.website_application_id || existing.id;
-    await dispatchStatusToEcommerce(c.env, targetWebsiteAppId, existing.id, 'rejected', reason);
+    const syncResult = await dispatchStatusToEcommerce(
+      c.env,
+      targetWebsiteAppId,
+      existing.id,
+      'rejected',
+      reason,
+      reviewerName
+    );
+    if (!syncResult.success) {
+      console.error(
+        `[Retailer Rejection] CRM rejected application '${existing.id}', but website synchronization failed:`,
+        syncResult.error
+      );
+    }
 
     const updated = await db
       .prepare('SELECT * FROM retailer_applications WHERE id = ? LIMIT 1')
@@ -423,12 +421,23 @@ retailerApplicationsApp.post('/:id/reject', async (c) => {
         companyName: updated?.company_name,
         reason,
         reviewer: reviewerName,
+        websiteSynced: syncResult.success,
       },
     }).catch((err) => console.warn('[Retailer Rejection] System notification error:', err));
 
     return c.json({
       success: true,
-      message: 'Retailer application rejected and synchronized with website.',
+      crm_updated: true,
+      website_sync: {
+        synced: syncResult.success,
+        channel: syncResult.channel || null,
+        status_code: syncResult.statusCode ?? null,
+        attempts: syncResult.attempts,
+        error: syncResult.success ? null : (syncResult.error || 'Website synchronization failed'),
+      },
+      message: syncResult.success
+        ? 'Retailer application rejected and synchronized with website.'
+        : 'Retailer application rejected in CRM, but website synchronization failed.',
       application: formatRetailerApplication(updated),
     });
   } catch (err: unknown) {

@@ -33,6 +33,7 @@ import type {
 } from './types.ts';
 import { authMiddleware } from './auth.ts';
 import { createSystemNotification } from './notifications.ts';
+import { dispatchWebhookToEcommerce, type EcommerceWebhookResult } from './events.ts';
 
 // Helper: Check if an owner is under a manager's reporting scope
 async function isOwnerInManagerScope(
@@ -644,7 +645,7 @@ quotationsApp.put('/:id', async (c) => {
  * Helper to dispatch quotation approval or decline to cooltechuae website backend
  * and trigger customer-facing notification / email delivery.
  */
-async function dispatchQuotationStatusToEcommerce(
+export async function dispatchQuotationStatusToEcommerce(
   env: Env,
   quotation: QuotationRow,
   status: 'Approved' | 'Rejected',
@@ -655,10 +656,11 @@ async function dispatchQuotationStatusToEcommerce(
     reason?: string;
     reviewer?: string;
   }
-): Promise<{ success: boolean; error?: string }> {
+): Promise<EcommerceWebhookResult> {
+  const eventName = status === 'Approved' ? 'b2b.quotation.approved' : 'b2b.quotation.rejected';
   const payload = {
-    event: status === 'Approved' ? 'b2b.quotation.approved' : 'b2b.quotation.rejected',
-    event_type: status === 'Approved' ? 'b2b.quotation.approved' : 'b2b.quotation.rejected',
+    event: eventName,
+    event_type: eventName,
     quotation_id: quotation.id,
     quotation_number: quotation.quotation_number,
     customer: quotation.customer,
@@ -672,55 +674,11 @@ async function dispatchQuotationStatusToEcommerce(
     executive_notes: details.notes,
     reason: details.reason,
     reviewer: details.reviewer,
+    idempotency_key: `crm:quotation:${quotation.id}:${status.toLowerCase()}`,
     timestamp: new Date().toISOString(),
   };
 
-  const secret = env.CRM_API_KEY?.trim() || 'cooltech_local_dev_secret_key_2026';
-  const headers = {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${secret}`,
-    'X-CRM-Signature': secret,
-  };
-
-  // 1. Try Cloudflare Service Binding first
-  if (env.ECOMMERCE_SERVICE) {
-    try {
-      const res = await env.ECOMMERCE_SERVICE.fetch(
-        new Request('https://cooltech-api-worker/api/webhooks/crm', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(6000),
-        })
-      );
-      if (res.ok) {
-        return { success: true };
-      }
-    } catch (sbErr) {
-      console.warn('[CRM Quotations] Service binding dispatch failed, falling back to HTTP:', sbErr);
-    }
-  }
-
-  // 2. HTTP Fallback to live public endpoint
-  try {
-    const ecomBaseUrl = env.ECOMMERCE_API_URL || 'https://cooltech-api-worker.ctauhweb.workers.dev';
-    const httpRes = await fetch(`${ecomBaseUrl.replace(/\/$/, '')}/api/webhooks/crm`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(6000),
-    });
-
-    if (httpRes.ok) {
-      return { success: true };
-    }
-    const errText = await httpRes.text().catch(() => '');
-    return { success: false, error: `HTTP ${httpRes.status}: ${errText}` };
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[CRM Quotations] Failed to dispatch quotation status to ecommerce:', msg);
-    return { success: false, error: msg };
-  }
+  return dispatchWebhookToEcommerce(env, payload, 'CRM Quotations');
 }
 
 // POST /api/quotations/:id/approve - CEO / COO Executive Sign-off
@@ -772,16 +730,32 @@ quotationsApp.post('/:id/approve', async (c) => {
     }).catch((err) => console.warn('[Quotation Approval] System notification error:', err));
 
     // 2. Outbound Customer & Website Notification
-    await dispatchQuotationStatusToEcommerce(c.env, existing, 'Approved', {
+    const syncResult = await dispatchQuotationStatusToEcommerce(c.env, existing, 'Approved', {
       total_amount: approvedPrice,
       payment_terms: paymentTerms,
       notes: executiveNotes,
       reviewer: user.full_name || 'CEO',
     });
+    if (!syncResult.success) {
+      console.error(
+        `[Quotation Approval] CRM approved quotation '${existing.quotation_number}', but website synchronization failed:`,
+        syncResult.error
+      );
+    }
 
     return c.json({
       success: true,
-      message: `Quotation ${existing.quotation_number} approved successfully by ${user.full_name || 'Executive Management'}.`,
+      crm_updated: true,
+      website_sync: {
+        synced: syncResult.success,
+        channel: syncResult.channel || null,
+        status_code: syncResult.statusCode ?? null,
+        attempts: syncResult.attempts,
+        error: syncResult.success ? null : (syncResult.error || 'Website synchronization failed'),
+      },
+      message: syncResult.success
+        ? `Quotation ${existing.quotation_number} approved and synchronized with website.`
+        : `Quotation ${existing.quotation_number} approved in CRM, but website synchronization failed.`,
       quotation: { ...updated, items: updatedItems.results || [] },
     });
   } catch (err: unknown) {
@@ -830,14 +804,30 @@ quotationsApp.post('/:id/reject', async (c) => {
     }).catch((err) => console.warn('[Quotation Rejection] System notification error:', err));
 
     // 2. Outbound Customer & Website Notification
-    await dispatchQuotationStatusToEcommerce(c.env, existing, 'Rejected', {
+    const syncResult = await dispatchQuotationStatusToEcommerce(c.env, existing, 'Rejected', {
       reason,
       reviewer: user.full_name || 'CEO',
     });
+    if (!syncResult.success) {
+      console.error(
+        `[Quotation Rejection] CRM rejected quotation '${existing.quotation_number}', but website synchronization failed:`,
+        syncResult.error
+      );
+    }
 
     return c.json({
       success: true,
-      message: `Quotation ${existing.quotation_number} rejected.`,
+      crm_updated: true,
+      website_sync: {
+        synced: syncResult.success,
+        channel: syncResult.channel || null,
+        status_code: syncResult.statusCode ?? null,
+        attempts: syncResult.attempts,
+        error: syncResult.success ? null : (syncResult.error || 'Website synchronization failed'),
+      },
+      message: syncResult.success
+        ? `Quotation ${existing.quotation_number} rejected and synchronized with website.`
+        : `Quotation ${existing.quotation_number} rejected in CRM, but website synchronization failed.`,
       quotation: updated,
     });
   } catch (err: unknown) {
