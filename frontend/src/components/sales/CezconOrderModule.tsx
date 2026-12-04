@@ -1287,7 +1287,7 @@ export function CezconOrderModule() {
   }, [salesOpportunities, leads]);
 
   // Submit Order Form (Image 1)
-  const handleSubmitOrder = (e: React.FormEvent) => {
+  const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!customerName || customerName === 'Select Customer') {
@@ -1393,15 +1393,20 @@ export function CezconOrderModule() {
     (orderData as any).deliveryMethod = deliveryMethod;
     (orderData as any).businessOpportunity = businessOpportunity;
 
-    if (orderToEdit) {
-      updateSalesOrder(orderToEdit.id, orderData);
-      alert(`Order ${orderNumber} updated successfully!`);
-    } else {
-      addSalesOrder(orderData as any);
-      alert(`Order ${orderNumber} created successfully!`);
-    }
+    try {
+      if (orderToEdit) {
+        await updateSalesOrder(orderToEdit.id, orderData);
+        alert(`Order ${orderNumber} updated successfully!`);
+      } else {
+        await addSalesOrder(orderData as any);
+        alert(`Order ${orderNumber} created successfully!`);
+      }
 
-    setViewMode('table');
+      setViewMode('table');
+    } catch (err: any) {
+      const message = err?.message || 'Failed to save sales order to the server. Please try again.';
+      alert(`Could not save Order ${orderNumber}: ${message}`);
+    }
   };
 
   // Quick Customer Add

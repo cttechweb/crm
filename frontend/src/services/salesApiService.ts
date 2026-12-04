@@ -356,9 +356,7 @@ export const salesOrderApiService = {
       alreadyConverted?: boolean;
       order: any;
       message?: string;
-    }>('/api/orders', {
-      body: data,
-    });
+    }>('/api/orders', data);
 
     return {
       success: res.success,
@@ -372,9 +370,7 @@ export const salesOrderApiService = {
     const res = await apiClient.put<{
       success: boolean;
       order: any;
-    }>(`/api/orders/${id}`, {
-      body: data,
-    });
+    }>(`/api/orders/${id}`, data);
 
     return mapBackendSalesOrderToFrontend(res.order);
   },

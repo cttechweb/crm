@@ -130,8 +130,8 @@ interface EnterpriseCrmContextType {
   convertQuotationToSalesOrder: (quotationId: string) => CrmSalesOrder | null;
 
   // Sales Order Actions
-  addSalesOrder: (order: Omit<CrmSalesOrder, 'id'>) => void;
-  updateSalesOrder: (id: string, updated: Partial<CrmSalesOrder>) => void;
+  addSalesOrder: (order: Omit<CrmSalesOrder, 'id'>) => Promise<CrmSalesOrder | void> | void;
+  updateSalesOrder: (id: string, updated: Partial<CrmSalesOrder>) => Promise<CrmSalesOrder | void> | void;
   deleteSalesOrder: (id: string) => void;
 
   // Invoice Actions
@@ -1253,7 +1253,7 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   // =========================================================================
   // SALES ORDER HANDLERS (Strict D1)
   // =========================================================================
-  const addSalesOrder = (orderData: Omit<CrmSalesOrder, 'id'>) => {
+  const addSalesOrder = async (orderData: Omit<CrmSalesOrder, 'id'>): Promise<CrmSalesOrder | void> => {
     const uniqueId = `ord-${Date.now()}`;
     const newOrder: CrmSalesOrder = {
       ...orderData,
@@ -1299,53 +1299,67 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       });
     }
 
-    if (!newOrder.status || newOrder.status === 'Pending') {
-      notificationService.addLocalNotification({
-        recipientId: 'arafath',
-        recipientRole: 'sales_manager',
-        title: 'Sales Order Awaiting Approval',
-        message: `${newOrder.owner || 'Sales Rep'} submitted Sales Order ${newOrder.orderNumber} for ${newOrder.customer}. Awaiting your commercial sign-off.`,
-        type: 'approval',
-        linkUrl: `/sales?tab=orders&viewOrder=${newOrder.id}`,
-        metadata: { orderId: newOrder.id, orderNumber: newOrder.orderNumber },
-      });
+    try {
+      const res = await salesOrderApiService.createSalesOrder(newOrder);
+      const savedOrder = res?.order || newOrder;
+      if (res?.order) {
+        setSalesOrders((prev) => prev.map((o) => (o.id === uniqueId ? res.order : o)));
+      }
+
+      if (!savedOrder.status || savedOrder.status === 'Pending') {
+        notificationService.addLocalNotification({
+          recipientId: 'arafath',
+          recipientRole: 'sales_manager',
+          title: 'Sales Order Awaiting Approval',
+          message: `${savedOrder.owner || 'Sales Rep'} submitted Sales Order ${savedOrder.orderNumber} for ${savedOrder.customer}. Awaiting your commercial sign-off.`,
+          type: 'approval',
+          linkUrl: `/sales?tab=orders&viewOrder=${savedOrder.id}`,
+          metadata: { orderId: savedOrder.id, orderNumber: savedOrder.orderNumber },
+        });
+      }
+
+      emitUpdate('crm_sales_updated');
+      emitUpdate('crm_notification_updated');
+      return savedOrder;
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] createSalesOrder failed on D1:', err);
+      setSalesOrders((prev) => prev.filter((o) => o.id !== uniqueId));
+      throw err;
     }
-
-    emitUpdate('crm_sales_updated');
-    emitUpdate('crm_notification_updated');
-
-    salesOrderApiService
-      .createSalesOrder(newOrder)
-      .then((res) => {
-        if (res?.order) {
-          setSalesOrders((prev) => prev.map((o) => (o.id === uniqueId ? res.order : o)));
-        }
-      })
-      .catch((err) => console.error('[EnterpriseCrmContext] createSalesOrder failed on D1:', err));
   };
 
-  const updateSalesOrder = (id: string, updated: Partial<CrmSalesOrder>) => {
+  const updateSalesOrder = async (id: string, updated: Partial<CrmSalesOrder>): Promise<CrmSalesOrder | void> => {
     const existing = salesOrders.find((o) => o.id === id);
     setSalesOrders((prev) => prev.map((o) => (o.id === id ? { ...o, ...updated } : o)));
 
-    if (updated.status === 'Approved') {
-      notificationService.addLocalNotification({
-        recipientId: (existing as any)?.ownerId || existing?.owner || 'tariq',
-        recipientRole: 'sales',
-        title: 'Sales Order Approved',
-        message: `Sales Order ${existing?.orderNumber || id} for ${existing?.customer || 'Customer'} has been approved.`,
-        type: 'approval',
-        linkUrl: `/sales?tab=orders&viewOrder=${id}`,
-        metadata: { orderId: id, orderNumber: existing?.orderNumber },
-      });
+    try {
+      const savedOrder = await salesOrderApiService.updateSalesOrder(id, updated);
+      if (savedOrder) {
+        setSalesOrders((prev) => prev.map((o) => (o.id === id ? savedOrder : o)));
+      }
+
+      if (updated.status === 'Approved') {
+        notificationService.addLocalNotification({
+          recipientId: (existing as any)?.ownerId || existing?.owner || 'tariq',
+          recipientRole: 'sales',
+          title: 'Sales Order Approved',
+          message: `Sales Order ${existing?.orderNumber || id} for ${existing?.customer || 'Customer'} has been approved.`,
+          type: 'approval',
+          linkUrl: `/sales?tab=orders&viewOrder=${id}`,
+          metadata: { orderId: id, orderNumber: existing?.orderNumber },
+        });
+      }
+
+      emitUpdate('crm_sales_updated');
+      emitUpdate('crm_notification_updated');
+      return savedOrder;
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] updateSalesOrder failed on D1:', err);
+      if (existing) {
+        setSalesOrders((prev) => prev.map((o) => (o.id === id ? existing : o)));
+      }
+      throw err;
     }
-
-    emitUpdate('crm_sales_updated');
-    emitUpdate('crm_notification_updated');
-
-    salesOrderApiService
-      .updateSalesOrder(id, updated)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateSalesOrder failed on D1:', err));
   };
 
   const deleteSalesOrder = (id: string) => {
