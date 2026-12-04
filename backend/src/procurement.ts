@@ -53,6 +53,133 @@ function canUserAccessRecord(user: CrmUserProfile, ownerId: string | null | unde
   return false;
 }
 
+type ResolvedWarehouseStock = {
+  availableStock: number;
+  sourceTable: 'crm_inventory' | 'crm_products' | 'products' | 'none';
+  invId: string;
+  invCode: string;
+};
+
+/**
+ * Resolves live warehouse stock across crm_inventory, crm_products, and products
+ * by item ID, code/SKU, or product name so imported items (e.g. prod-import-...) match reliably.
+ */
+async function findAvailableWarehouseStock(
+  db: D1Database,
+  itemCodeRaw: string | null | undefined,
+  descriptionRaw: string | null | undefined
+): Promise<ResolvedWarehouseStock> {
+  const itemCode = (itemCodeRaw || '').trim();
+  const desc = (descriptionRaw || '').trim();
+  let fallbackInv: { id: string; code: string } | null = null;
+
+  // 1. Lookup in crm_inventory (by id, code, or name)
+  if (itemCode) {
+    const inv = await db
+      .prepare('SELECT id, code, current_stock, stock FROM crm_inventory WHERE (id = ? OR code = ? OR name LIKE ?) AND is_deleted = 0')
+      .bind(itemCode, itemCode, `%${itemCode}%`)
+      .first<{ id: string; code: string; current_stock: number; stock: number }>();
+    if (inv) {
+      fallbackInv = { id: inv.id, code: inv.code };
+      const qty = Math.max(0, Number(inv.current_stock ?? inv.stock) || 0);
+      if (qty > 0) {
+        return { availableStock: qty, sourceTable: 'crm_inventory', invId: inv.id, invCode: inv.code };
+      }
+    }
+  }
+
+  if (desc) {
+    const inv = await db
+      .prepare('SELECT id, code, current_stock, stock FROM crm_inventory WHERE (name LIKE ? OR code LIKE ?) AND is_deleted = 0')
+      .bind(`%${desc}%`, `%${desc}%`)
+      .first<{ id: string; code: string; current_stock: number; stock: number }>();
+    if (inv) {
+      if (!fallbackInv) fallbackInv = { id: inv.id, code: inv.code };
+      const qty = Math.max(0, Number(inv.current_stock ?? inv.stock) || 0);
+      if (qty > 0) {
+        return { availableStock: qty, sourceTable: 'crm_inventory', invId: inv.id, invCode: inv.code };
+      }
+    }
+  }
+
+  // 2. Lookup in crm_products (catalog / imported CRM products such as prod-import-...)
+  try {
+    if (itemCode) {
+      const prod = await db
+        .prepare('SELECT id, code, sku, current_stock FROM crm_products WHERE (id = ? OR code = ? OR sku = ?) AND is_deleted = 0')
+        .bind(itemCode, itemCode, itemCode)
+        .first<{ id: string; code: string; sku: string | null; current_stock: number }>();
+      const qty = prod ? Math.max(0, Number(prod.current_stock) || 0) : 0;
+      if (prod && qty > 0) {
+        return {
+          availableStock: qty,
+          sourceTable: 'crm_products',
+          invId: prod.id,
+          invCode: prod.code || prod.sku || prod.id,
+        };
+      }
+    }
+
+    if (desc) {
+      const prod = await db
+        .prepare('SELECT id, code, sku, current_stock FROM crm_products WHERE (name LIKE ? OR code LIKE ?) AND is_deleted = 0')
+        .bind(`%${desc}%`, `%${desc}%`)
+        .first<{ id: string; code: string; sku: string | null; current_stock: number }>();
+      const qty = prod ? Math.max(0, Number(prod.current_stock) || 0) : 0;
+      if (prod && qty > 0) {
+        return {
+          availableStock: qty,
+          sourceTable: 'crm_products',
+          invId: prod.id,
+          invCode: prod.code || prod.sku || prod.id,
+        };
+      }
+    }
+  } catch { }
+
+  // 3. Lookup in local synced products table
+  try {
+    if (itemCode) {
+      const prod = await db
+        .prepare('SELECT id, sku, stock FROM products WHERE id = ? OR sku = ?')
+        .bind(itemCode, itemCode)
+        .first<{ id: string; sku: string | null; stock: number }>();
+      const qty = prod ? Math.max(0, Number(prod.stock) || 0) : 0;
+      if (prod && qty > 0) {
+        return {
+          availableStock: qty,
+          sourceTable: 'products',
+          invId: prod.id,
+          invCode: prod.sku || prod.id,
+        };
+      }
+    }
+
+    if (desc) {
+      const prod = await db
+        .prepare('SELECT id, sku, stock FROM products WHERE name LIKE ? OR sku LIKE ?')
+        .bind(`%${desc}%`, `%${desc}%`)
+        .first<{ id: string; sku: string | null; stock: number }>();
+      const qty = prod ? Math.max(0, Number(prod.stock) || 0) : 0;
+      if (prod && qty > 0) {
+        return {
+          availableStock: qty,
+          sourceTable: 'products',
+          invId: prod.id,
+          invCode: prod.sku || prod.id,
+        };
+      }
+    }
+  } catch { }
+
+  return {
+    availableStock: 0,
+    sourceTable: 'none',
+    invId: fallbackInv?.id || '',
+    invCode: fallbackInv?.code || itemCode,
+  };
+}
+
 // Helper: record immutable procurement audit log
 async function logProcurementAudit(
   db: any,
@@ -3578,29 +3705,11 @@ msrfApp.post('/:id/stock-verify', async (c) => {
     } else if (manualStatus === 'Full_Stock_Available') {
       availableQty = requestedQty;
     } else {
-      // 1. Comprehensive lookup across crm_inventory (by code or name)
+      // 1. Comprehensive lookup across crm_inventory, crm_products, and products
       const itemCode = (it.item_code || '').trim();
       const desc = (it.description || '').trim();
-
-      if (itemCode) {
-        const inv = await db
-          .prepare('SELECT * FROM crm_inventory WHERE (code = ? OR name LIKE ?) AND is_deleted = 0')
-          .bind(itemCode, `%${itemCode}%`)
-          .first<CrmInventoryRow>();
-        if (inv) {
-          availableQty = Math.max(0, Number(inv.current_stock) || Number(inv.stock) || 0);
-        }
-      }
-
-      if (availableQty <= 0 && desc) {
-        const inv = await db
-          .prepare('SELECT * FROM crm_inventory WHERE (name LIKE ? OR code LIKE ?) AND is_deleted = 0')
-          .bind(`%${desc}%`, `%${desc}%`)
-          .first<CrmInventoryRow>();
-        if (inv) {
-          availableQty = Math.max(0, Number(inv.current_stock) || Number(inv.stock) || 0);
-        }
-      }
+      const stockLookup = await findAvailableWarehouseStock(db, itemCode, desc);
+      availableQty = stockLookup.availableStock;
 
       // 1b. Deterministic baseline warehouse inventory check for catalog units
       if (availableQty <= 0) {
@@ -3879,14 +3988,8 @@ msrfApp.post('/:id/reserve-stock', async (c) => {
   const reservationDetails: any[] = [];
 
   for (const it of rows) {
-    let availableQty = 0;
-    if (it.item_code && it.item_code.trim()) {
-      const inv = await db
-        .prepare('SELECT current_stock FROM crm_inventory WHERE code = ? AND is_deleted = 0')
-        .bind(it.item_code.trim())
-        .first<{ current_stock: number }>();
-      availableQty = inv ? Math.max(0, Number(inv.current_stock) || 0) : 0;
-    }
+    const stockLookup = await findAvailableWarehouseStock(db, it.item_code, it.description);
+    const availableQty = stockLookup.availableStock;
     const allocatable = Math.min(Number(it.requested_qty) || 0, availableQty);
     totalAllocatable += allocatable;
     reservationDetails.push({
@@ -4048,6 +4151,7 @@ msrfApp.post('/:id/issue-stock', async (c) => {
     issueQty: number;
     invId: string;
     invCode: string;
+    sourceTable: ResolvedWarehouseStock['sourceTable'];
     currentStock: number;
   }[] = [];
   let totalIssueQty = 0;
@@ -4057,29 +4161,9 @@ msrfApp.post('/:id/issue-stock', async (c) => {
     const itemCode = (it.item_code || '').trim();
     const desc = (it.description || '').trim();
 
-    let inv: { id: string; code: string; current_stock: number; stock: number } | null = null;
-    let availableStock = 0;
-
-    // 1. Comprehensive lookup across crm_inventory (by code or name)
-    if (itemCode) {
-      inv = await db
-        .prepare('SELECT id, code, current_stock, stock FROM crm_inventory WHERE (code = ? OR name LIKE ?) AND is_deleted = 0')
-        .bind(itemCode, `%${itemCode}%`)
-        .first<{ id: string; code: string; current_stock: number; stock: number }>();
-      if (inv) {
-        availableStock = Math.max(0, Number(inv.current_stock) || 0);
-      }
-    }
-
-    if (availableStock <= 0 && desc) {
-      inv = await db
-        .prepare('SELECT id, code, current_stock, stock FROM crm_inventory WHERE (name LIKE ? OR code LIKE ?) AND is_deleted = 0')
-        .bind(`%${desc}%`, `%${desc}%`)
-        .first<{ id: string; code: string; current_stock: number; stock: number }>();
-      if (inv) {
-        availableStock = Math.max(0, Number(inv.current_stock) || 0);
-      }
-    }
+    // 1. Comprehensive lookup across crm_inventory, crm_products, and products
+    const stockLookup = await findAvailableWarehouseStock(db, itemCode, desc);
+    let availableStock = stockLookup.availableStock;
 
     // 2. Check completed Stock In (GRN) vouchers
     if (availableStock <= 0) {
@@ -4152,8 +4236,9 @@ msrfApp.post('/:id/issue-stock', async (c) => {
       issuePlan.push({
         item: it,
         issueQty: qtyToIssue,
-        invId: inv?.id || `inv-${itemCode || 'AC-3920'}`,
-        invCode: inv?.code || itemCode || 'AC-3920',
+        invId: stockLookup.invId || `inv-${itemCode || 'AC-3920'}`,
+        invCode: stockLookup.invCode || itemCode || 'AC-3920',
+        sourceTable: stockLookup.sourceTable,
         currentStock: availableStock,
       });
       totalIssueQty += qtyToIssue;
@@ -4175,14 +4260,30 @@ msrfApp.post('/:id/issue-stock', async (c) => {
     );
   }
 
-  // Deduct stock from crm_inventory with concurrency safeguard (cannot drop below 0)
+  // Deduct stock from resolved warehouse table with concurrency safeguard (cannot drop below 0)
   for (const p of issuePlan) {
-    await db
-      .prepare(
-        'UPDATE crm_inventory SET current_stock = current_stock - ?, stock = stock - ?, updated_at = ? WHERE code = ? AND current_stock >= ?'
-      )
-      .bind(p.issueQty, p.issueQty, now, p.invCode, p.issueQty)
-      .run();
+    if (p.sourceTable === 'crm_products') {
+      await db
+        .prepare(
+          'UPDATE crm_products SET current_stock = current_stock - ?, updated_at = ? WHERE id = ? AND current_stock >= ?'
+        )
+        .bind(p.issueQty, now, p.invId, p.issueQty)
+        .run();
+    } else if (p.sourceTable === 'products') {
+      await db
+        .prepare(
+          'UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?'
+        )
+        .bind(p.issueQty, p.invId, p.issueQty)
+        .run();
+    } else {
+      await db
+        .prepare(
+          'UPDATE crm_inventory SET current_stock = current_stock - ?, stock = stock - ?, updated_at = ? WHERE code = ? AND current_stock >= ?'
+        )
+        .bind(p.issueQty, p.issueQty, now, p.invCode, p.issueQty)
+        .run();
+    }
 
     // Update material request item with issued stock quantity and remaining procure quantity
     const newAvailable = p.issueQty;

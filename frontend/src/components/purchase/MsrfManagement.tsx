@@ -941,8 +941,9 @@ const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): 
   if (Array.isArray(invList) && invList.length > 0) {
     if (cleanCode) {
       const exactMatch = invList.find((p: any) => {
+        const pId = String(p.id || p.productId || '').trim().toLowerCase();
         const pCode = String(p.code || p.sku || '').trim().toLowerCase();
-        return pCode === cleanCode;
+        return pCode === cleanCode || pId === cleanCode;
       });
       if (exactMatch) {
         const exactQty = Number(exactMatch.currentStock ?? exactMatch.stock ?? exactMatch.quantity ?? 0);
@@ -953,6 +954,7 @@ const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): 
     }
 
     invList.forEach((p: any) => {
+      const pId = String(p.id || p.productId || '').trim().toLowerCase();
       const pCode = String(p.code || p.sku || '').trim().toLowerCase();
       const pName = String(p.name || '').trim().toLowerCase();
       const pCategory = String(p.category || '').toLowerCase();
@@ -970,8 +972,12 @@ const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): 
           (pName.includes('carrier') && (pName.includes('duct') || pName.includes('split')))
         );
 
-      const isCodeMatch = Boolean(cleanCode && pCode && (pCode === cleanCode || pCode.includes(cleanCode) || cleanCode.includes(pCode)));
-      const isDescMatch = Boolean(!cleanCode && cleanDesc && pName && (pName === cleanDesc || pName.includes(cleanDesc) || cleanDesc.includes(pName)));
+      const isCodeMatch = Boolean(
+        cleanCode &&
+          ((pId && pId === cleanCode) ||
+            (pCode && (pCode === cleanCode || pCode.includes(cleanCode) || cleanCode.includes(pCode))))
+      );
+      const isDescMatch = Boolean(cleanDesc && pName && (pName === cleanDesc || pName.includes(cleanDesc) || cleanDesc.includes(pName)));
 
       const isMatch = (isCarrierDuctedRequest && isCarrierDuctedProduct) || isCodeMatch || isDescMatch;
       if (isMatch) {
@@ -1026,7 +1032,7 @@ const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): 
             (itName.includes('carrier') && (itName.includes('duct') || itName.includes('ac')));
 
           const isCodeMatch = Boolean(cleanCode && itCode && (itCode === cleanCode || itCode.includes(cleanCode) || cleanCode.includes(itCode)));
-          const isDescMatch = Boolean(!cleanCode && cleanDesc && itName && (itName === cleanDesc || itName.includes(cleanDesc) || cleanDesc.includes(itName)));
+          const isDescMatch = Boolean(cleanDesc && itName && (itName === cleanDesc || itName.includes(cleanDesc) || cleanDesc.includes(itName)));
 
           const isMatch = (isCarrierDuctedRequest && isCarrierDuctedVoucher) || isCodeMatch || isDescMatch;
           if (isMatch) {
@@ -1179,22 +1185,23 @@ const getLinkedInventorySupplierForItem = (
         })
       );
 
-      // When performing Auto DB Check (manualOverride is undefined), auto-resolve according to genuine live stock
+      // When performing Auto DB Check (manualOverride is undefined), only pass manualStatus if frontend cache
+      // positively detected warehouse stock; otherwise let the backend query D1 across all inventory tables.
       const resolvedManualStatus = manualOverride !== undefined
         ? manualOverride
         : (detectedWarehouseStockAvailable
             ? 'Full_Stock_Available'
-            : (someItemsHaveStock ? 'Partial_Stock_Available' : 'No_Stock_Available'));
+            : (someItemsHaveStock ? 'Partial_Stock_Available' : undefined));
 
       let res: any = null;
       try {
         res = await msrfApiService.verifyStock(
           selectedMsrf.id,
-          { manualStatus: resolvedManualStatus }
+          resolvedManualStatus !== undefined ? { manualStatus: resolvedManualStatus } : {}
         );
       } catch (netErr) {
         console.warn('API verifyStock error, using client-side update:', netErr);
-        const finalStatus = resolvedManualStatus;
+        const finalStatus = resolvedManualStatus || 'No_Stock_Available';
         const updated = {
           ...selectedMsrf,
           stockVerificationStatus: finalStatus,
@@ -1223,14 +1230,15 @@ const getLinkedInventorySupplierForItem = (
       if (res && res.success && res.request) {
         const finalStatus = manualOverride !== undefined
           ? manualOverride
-          : (detectedWarehouseStockAvailable ? 'Full_Stock_Available' : (res.stockVerificationStatus || resolvedManualStatus));
+          : (detectedWarehouseStockAvailable ? 'Full_Stock_Available' : (res.stockVerificationStatus || resolvedManualStatus || 'No_Stock_Available'));
 
         const updatedItems = (res.request.items || selectedMsrf.items || []).map((it: any) => {
           const reqQty = Number(it.requestedQty || 1);
           const liveStock = getLiveWarehouseStockForItem(it.itemCode, it.description);
+          const effectiveStock = Math.max(liveStock, Number(it.availableStockQty || 0));
 
           if (finalStatus === 'Full_Stock_Available') {
-            const avail = Math.max(reqQty, liveStock);
+            const avail = Math.max(reqQty, effectiveStock);
             return {
               ...it,
               availableStockQty: avail,
@@ -1239,10 +1247,10 @@ const getLinkedInventorySupplierForItem = (
               status: 'Available',
             };
           } else if (finalStatus === 'No_Stock_Available') {
-            if (liveStock >= reqQty && manualOverride === undefined) {
+            if (effectiveStock >= reqQty && manualOverride === undefined) {
               return {
                 ...it,
-                availableStockQty: liveStock,
+                availableStockQty: effectiveStock,
                 allocatableQty: reqQty,
                 procureQty: 0,
                 status: 'Available',
@@ -1256,10 +1264,10 @@ const getLinkedInventorySupplierForItem = (
               status: 'Shortage',
             };
           } else {
-            const avail = Math.min(reqQty, liveStock);
+            const avail = Math.min(reqQty, effectiveStock);
             return {
               ...it,
-              availableStockQty: liveStock,
+              availableStockQty: effectiveStock,
               allocatableQty: avail,
               procureQty: Math.max(0, reqQty - avail),
               status: avail >= reqQty ? 'Available' : (avail > 0 ? 'Partial' : 'Shortage'),
