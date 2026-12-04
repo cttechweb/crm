@@ -119,6 +119,15 @@ async function ensureUniqueDocumentNumber(
   return `${prefix}${next}`;
 }
 
+function generateLineItemId(
+  prefix: 'qitm' | 'sitm' | 'inv_itm',
+  parentId: string,
+  index: number
+): string {
+  const rand = Math.random().toString(36).substring(2, 7);
+  return `${prefix}_${parentId}_${index}_${Date.now()}_${rand}`;
+}
+
 // ============================================================================
 // 1. OPPORTUNITIES APP (/api/opportunities)
 // ============================================================================
@@ -561,7 +570,7 @@ quotationsApp.post('/', async (c) => {
     // Insert line items
     for (let i = 0; i < rawItems.length; i++) {
       const itm = rawItems[i];
-      const itemId = itm.id || `qitm_${Date.now()}_${i}`;
+      const itemId = generateLineItemId('qitm', id, i);
       const desc = itm.description || itm.name || 'Quotation Item';
       const qty = Number(itm.quantity ?? itm.qty) || 1;
       const unit = itm.unit || 'Pcs';
@@ -662,7 +671,7 @@ quotationsApp.put('/:id', async (c) => {
       await c.env.DB.prepare('DELETE FROM quotation_items WHERE quotation_id = ?').bind(id).run();
       for (let i = 0; i < body.items.length; i++) {
         const itm = body.items[i];
-        const itemId = itm.id || `qitm_${Date.now()}_${i}`;
+        const itemId = generateLineItemId('qitm', id, i);
         const desc = itm.description || itm.name || 'Quotation Item';
         const qty = Number(itm.quantity ?? itm.qty) || 1;
         const unit = itm.unit || 'Pcs';
@@ -1102,7 +1111,7 @@ salesOrdersApp.post('/', async (c) => {
     // Insert line items
     for (let i = 0; i < rawItems.length; i++) {
       const itm = rawItems[i];
-      const itemId = itm.id || `sitm_${Date.now()}_${i}`;
+      const itemId = generateLineItemId('sitm', id, i);
       const desc = itm.description || itm.name || 'Sales Order Item';
       const qty = Number(itm.quantity ?? itm.qty) || 1;
       const unit = itm.unit || 'Pcs';
@@ -1217,7 +1226,7 @@ salesOrdersApp.put('/:id', async (c) => {
       await c.env.DB.prepare('DELETE FROM sales_order_items WHERE order_id = ?').bind(id).run();
       for (let i = 0; i < body.items.length; i++) {
         const itm = body.items[i];
-        const itemId = itm.id || `sitm_${Date.now()}_${i}`;
+        const itemId = generateLineItemId('sitm', id, i);
         const desc = itm.description || itm.name || 'Sales Order Item';
         const qty = Number(itm.quantity ?? itm.qty) || 1;
         const unit = itm.unit || 'Pcs';
@@ -1474,7 +1483,7 @@ invoicesApp.post('/', async (c) => {
     // Insert line items
     for (let i = 0; i < rawItems.length; i++) {
       const itm = rawItems[i];
-      const itemId = itm.id || `inv_itm_${Date.now()}_${i}`;
+      const itemId = generateLineItemId('inv_itm', id, i);
       const desc = itm.description || itm.name || 'Invoice Item';
       const qty = Number(itm.qty ?? itm.quantity) || 1;
       const price = Number(itm.price ?? itm.unitPrice) || 0;
@@ -1581,7 +1590,7 @@ invoicesApp.put('/:id', async (c) => {
       await c.env.DB.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').bind(id).run();
       for (let i = 0; i < body.items.length; i++) {
         const itm = body.items[i];
-        const itemId = itm.id || `inv_itm_${Date.now()}_${i}`;
+        const itemId = generateLineItemId('inv_itm', id, i);
         const desc = itm.description || itm.name || 'Invoice Item';
         const qty = Number(itm.qty ?? itm.quantity) || 1;
         const price = Number(itm.price ?? itm.unitPrice) || 0;

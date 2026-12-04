@@ -112,6 +112,21 @@ interface OrderItemRow {
   total: number;
 }
 
+function createEmptyOrderItem(): OrderItemRow {
+  return {
+    id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    description: '',
+    additionalDescription: '',
+    showAdditional: false,
+    code: '',
+    unit: 'Pcs',
+    brand: '',
+    qty: 1,
+    price: 0,
+    total: 0,
+  };
+}
+
 export function CezconOrderModule() {
   const {
     salesOrders,
@@ -562,20 +577,7 @@ export function CezconOrderModule() {
   // Middle Line Items Section (Order Form)
   const [isOrderFormActive, setIsOrderFormActive] = useState(false);
   const [manualAmount, setManualAmount] = useState<number | string>('');
-  const [lineItems, setLineItems] = useState<OrderItemRow[]>([
-    {
-      id: 'item_1',
-      description: '',
-      additionalDescription: '',
-      showAdditional: false,
-      code: '',
-      unit: 'Pcs',
-      brand: '',
-      qty: 1,
-      price: 0,
-      total: 0,
-    },
-  ]);
+  const [lineItems, setLineItems] = useState<OrderItemRow[]>(() => [createEmptyOrderItem()]);
 
   // Terms & Conditions and Editor
   const DEFAULT_TERMS_TEMPLATES: Record<string, string> = {
@@ -792,20 +794,7 @@ export function CezconOrderModule() {
     setReference('');
     setManualAmount('');
     setIsOrderFormActive(false);
-    setLineItems([
-      {
-        id: 'item_1',
-        description: '',
-        additionalDescription: '',
-        showAdditional: false,
-        code: '',
-        unit: 'Pcs',
-        brand: '',
-        qty: 1,
-        price: 0,
-        total: 0,
-      },
-    ]);
+    setLineItems([createEmptyOrderItem()]);
     setSelectedTermsPreset('');
     setTermsContent('');
     setViewMode('create');
@@ -950,39 +939,12 @@ export function CezconOrderModule() {
   };
 
   const handleAddItem = () => {
-    setLineItems([
-      ...lineItems,
-      {
-        id: `item_${Date.now()}_${lineItems.length + 1}`,
-        description: '',
-        additionalDescription: '',
-        showAdditional: false,
-        code: '',
-        unit: 'Pcs',
-        brand: '',
-        qty: 1,
-        price: 0,
-        total: 0,
-      },
-    ]);
+    setLineItems([...lineItems, createEmptyOrderItem()]);
   };
 
   const handleRemoveItem = (index: number) => {
     if (lineItems.length === 1) {
-      setLineItems([
-        {
-          id: 'item_1',
-          description: '',
-          additionalDescription: '',
-          showAdditional: false,
-          code: '',
-          unit: 'Pcs',
-          brand: '',
-          qty: 1,
-          price: 0,
-          total: 0,
-        },
-      ]);
+      setLineItems([createEmptyOrderItem()]);
       return;
     }
     setLineItems(lineItems.filter((_, i) => i !== index));
@@ -2164,7 +2126,15 @@ export function CezconOrderModule() {
                     />
                     <button
                       type="button"
-                      onClick={() => setOrderNumber(`CTSO#${Math.floor(3900 + Math.random() * 100)}`)}
+                      onClick={() =>
+                        setOrderNumber(
+                          getNextPrefixedCode(
+                            (salesOrders || []).map((o) => o.orderNumber),
+                            'CTSO#',
+                            3900
+                          )
+                        )
+                      }
                       className="absolute right-1 text-cyan-600 hover:text-cyan-700 p-0.5 cursor-pointer"
                       title="Regenerate Order Number"
                     >
