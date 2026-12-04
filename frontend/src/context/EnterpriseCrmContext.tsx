@@ -118,16 +118,16 @@ interface EnterpriseCrmContextType {
   refreshCustomers?: () => Promise<void>;
 
   // Opportunity Actions
-  addOpportunity: (opp: Omit<CrmSalesOpportunity, 'id' | 'createdAt'>) => void;
-  updateOpportunity: (id: string, updated: Partial<CrmSalesOpportunity>) => void;
-  updateOpportunityStage: (id: string, newStage: DealStage) => void;
+  addOpportunity: (opp: Omit<CrmSalesOpportunity, 'id' | 'createdAt'>) => Promise<CrmSalesOpportunity | void> | CrmSalesOpportunity | void;
+  updateOpportunity: (id: string, updated: Partial<CrmSalesOpportunity>) => Promise<CrmSalesOpportunity | void> | void;
+  updateOpportunityStage: (id: string, newStage: DealStage) => Promise<void> | void;
   deleteOpportunity: (id: string) => void;
 
   // Quotation Actions
-  addQuotation: (quote: Omit<CrmQuotation, 'id'>) => void;
-  updateQuotation: (idOrObj: string | CrmQuotation, updated?: Partial<CrmQuotation>) => void;
+  addQuotation: (quote: Omit<CrmQuotation, 'id'>) => Promise<CrmQuotation | void> | void;
+  updateQuotation: (idOrObj: string | CrmQuotation, updated?: Partial<CrmQuotation>) => Promise<CrmQuotation | void> | void;
   deleteQuotation: (id: string) => void;
-  convertQuotationToSalesOrder: (quotationId: string) => CrmSalesOrder | null;
+  convertQuotationToSalesOrder: (quotationId: string) => Promise<CrmSalesOrder | null> | CrmSalesOrder | null;
 
   // Sales Order Actions
   addSalesOrder: (order: Omit<CrmSalesOrder, 'id'>) => Promise<CrmSalesOrder | void> | void;
@@ -1063,10 +1063,10 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   // =========================================================================
   // OPPORTUNITY HANDLERS (Strict D1)
   // =========================================================================
-  const addOpportunity = (oppData: Omit<CrmSalesOpportunity, 'id' | 'createdAt'>) => {
+  const addOpportunity = async (oppData: Omit<CrmSalesOpportunity, 'id' | 'createdAt'>): Promise<CrmSalesOpportunity | void> => {
     if (oppData.createdFromLeadId) {
       const existing = salesOpportunities.find((o) => o.createdFromLeadId === oppData.createdFromLeadId);
-      if (existing) return;
+      if (existing) return existing;
     }
 
     const uniqueId = `opp-${Date.now()}`;
@@ -1078,39 +1078,68 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       opportunityCode: code,
     };
     setSalesOpportunities((prev) => [newOpp, ...prev]);
-    emitUpdate('crm_opportunities_updated');
 
-    opportunityApiService
-      .createOpportunity(newOpp)
-      .then((res) => {
-        if (res?.opportunity) {
-          setSalesOpportunities((prev) =>
-            prev.map((o) =>
-              o.id === uniqueId
-                ? { ...res.opportunity, opportunityCode: o.opportunityCode || res.opportunity.opportunityCode || code }
-                : o
-            )
-          );
-        }
-      })
-      .catch((err) => console.error('[EnterpriseCrmContext] createOpportunity failed on D1:', err));
-    return newOpp;
+    try {
+      const res = await opportunityApiService.createOpportunity(newOpp);
+      const savedOpp = res?.opportunity
+        ? {
+            ...res.opportunity,
+            opportunityCode: res.opportunity.opportunityCode || code,
+          }
+        : newOpp;
+
+      if (res?.opportunity) {
+        setSalesOpportunities((prev) =>
+          prev.map((o) =>
+            o.id === uniqueId
+              ? { ...res.opportunity, opportunityCode: o.opportunityCode || res.opportunity.opportunityCode || code }
+              : o
+          )
+        );
+      }
+
+      emitUpdate('crm_opportunities_updated');
+      return savedOpp;
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] createOpportunity failed on D1:', err);
+      setSalesOpportunities((prev) => prev.filter((o) => o.id !== uniqueId));
+      throw err;
+    }
   };
 
-  const updateOpportunity = (id: string, updated: Partial<CrmSalesOpportunity>) => {
+  const updateOpportunity = async (id: string, updated: Partial<CrmSalesOpportunity>): Promise<CrmSalesOpportunity | void> => {
+    const existing = salesOpportunities.find((o) => o.id === id);
     setSalesOpportunities((prev) => prev.map((o) => (o.id === id ? { ...o, ...updated } : o)));
-    emitUpdate('crm_opportunities_updated');
-    opportunityApiService
-      .updateOpportunity(id, updated)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateOpportunity failed on D1:', err));
+
+    try {
+      const savedOpp = await opportunityApiService.updateOpportunity(id, updated);
+      if (savedOpp) {
+        setSalesOpportunities((prev) => prev.map((o) => (o.id === id ? savedOpp : o)));
+      }
+      emitUpdate('crm_opportunities_updated');
+      return savedOpp;
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] updateOpportunity failed on D1:', err);
+      if (existing) {
+        setSalesOpportunities((prev) => prev.map((o) => (o.id === id ? existing : o)));
+      }
+      throw err;
+    }
   };
 
-  const updateOpportunityStage = (id: string, newStage: DealStage) => {
+  const updateOpportunityStage = async (id: string, newStage: DealStage) => {
+    const existing = salesOpportunities.find((opp) => opp.id === id);
     setSalesOpportunities((prev) => prev.map((opp) => (opp.id === id ? { ...opp, stage: newStage } : opp)));
-    emitUpdate('crm_opportunities_updated');
-    opportunityApiService
-      .updateOpportunity(id, { stage: newStage })
-      .catch((err) => console.error('[EnterpriseCrmContext] updateOpportunityStage failed on D1:', err));
+
+    try {
+      await opportunityApiService.updateOpportunity(id, { stage: newStage });
+      emitUpdate('crm_opportunities_updated');
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] updateOpportunityStage failed on D1:', err);
+      if (existing) {
+        setSalesOpportunities((prev) => prev.map((opp) => (opp.id === id ? existing : opp)));
+      }
+    }
   };
 
   const deleteOpportunity = (id: string) => {
@@ -1124,7 +1153,7 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   // =========================================================================
   // QUOTATION HANDLERS (Strict D1)
   // =========================================================================
-  const addQuotation = (quoteData: Omit<CrmQuotation, 'id'>) => {
+  const addQuotation = async (quoteData: Omit<CrmQuotation, 'id'>): Promise<CrmQuotation | void> => {
     const uniqueId = `quote-${Date.now()}`;
     const newQuote: CrmQuotation = {
       ...quoteData,
@@ -1132,28 +1161,43 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       quotationNumber: quoteData.quotationNumber || `QT-${Date.now().toString().slice(-4)}`,
     };
     setQuotations((prev) => [newQuote, ...prev]);
-    emitUpdate('crm_quotations_updated');
 
-    quotationApiService
-      .createQuotation(newQuote)
-      .then((created) => {
-        if (created) {
-          setQuotations((prev) => prev.map((q) => (q.id === uniqueId ? created : q)));
-        }
-      })
-      .catch((err) => console.error('[EnterpriseCrmContext] createQuotation failed on D1:', err));
+    try {
+      const created = await quotationApiService.createQuotation(newQuote);
+      const savedQuote = created || newQuote;
+      if (created) {
+        setQuotations((prev) => prev.map((q) => (q.id === uniqueId ? created : q)));
+      }
+      emitUpdate('crm_quotations_updated');
+      return savedQuote;
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] createQuotation failed on D1:', err);
+      setQuotations((prev) => prev.filter((q) => q.id !== uniqueId));
+      throw err;
+    }
   };
 
-  const updateQuotation = (idOrObj: string | CrmQuotation, updated?: Partial<CrmQuotation>) => {
+  const updateQuotation = async (idOrObj: string | CrmQuotation, updated?: Partial<CrmQuotation>): Promise<CrmQuotation | void> => {
     const targetId = typeof idOrObj === 'object' && idOrObj !== null ? idOrObj.id : idOrObj;
     const targetPayload = typeof idOrObj === 'object' && idOrObj !== null ? idOrObj : updated || {};
+    const existing = quotations.find((q) => q.id === targetId);
 
     setQuotations((prev) => prev.map((q) => (q.id === targetId ? { ...q, ...targetPayload, id: targetId } : q)));
-    emitUpdate('crm_quotations_updated');
 
-    quotationApiService
-      .updateQuotation(targetId, targetPayload)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateQuotation failed on D1:', err));
+    try {
+      const savedQuote = await quotationApiService.updateQuotation(targetId, targetPayload);
+      if (savedQuote) {
+        setQuotations((prev) => prev.map((q) => (q.id === targetId ? savedQuote : q)));
+      }
+      emitUpdate('crm_quotations_updated');
+      return savedQuote;
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] updateQuotation failed on D1:', err);
+      if (existing) {
+        setQuotations((prev) => prev.map((q) => (q.id === targetId ? existing : q)));
+      }
+      throw err;
+    }
   };
 
   const deleteQuotation = (id: string) => {
@@ -1164,7 +1208,7 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       .catch((err) => console.error('[EnterpriseCrmContext] deleteQuotation failed on D1:', err));
   };
 
-  const convertQuotationToSalesOrder = (quotationId: string): CrmSalesOrder | null => {
+  const convertQuotationToSalesOrder = async (quotationId: string): Promise<CrmSalesOrder | null> => {
     const quote = quotations.find((q) => q.id === quotationId);
     if (!quote) return null;
 
@@ -1206,48 +1250,54 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
 
     setSalesOrders((prev) => [newOrder, ...prev]);
 
-    const now = new Date().toISOString();
-    setQuotations((prev) =>
-      prev.map((q) =>
-        q.id === quotationId
-          ? {
-              ...q,
-              status: 'Converted' as const,
-              salesOrderId: newOrder.id,
-              salesOrderNumber: newOrder.orderNumber,
-              convertedOrderId: newOrder.id,
-              convertedAt: now,
-              history: [
-                ...(q.history || []),
-                {
-                  id: `hist-${Date.now()}`,
-                  action: `Converted to Sales Order ${orderNumber}`,
-                  date: now,
-                  user: 'System',
-                  role: 'User',
-                  remarks: `Generated Sales Order Ref: ${orderNumber}`,
-                },
-              ],
-            }
-          : q
-      )
-    );
+    try {
+      const orderRes = await salesOrderApiService.createSalesOrder({ ...newOrder, quotationId: quote.id });
+      const savedOrder = orderRes?.order || newOrder;
+      if (orderRes?.order) {
+        setSalesOrders((prev) => prev.map((o) => (o.id === uniqueOrderId ? orderRes.order : o)));
+      }
 
-    salesOrderApiService
-      .createSalesOrder({ ...newOrder, quotationId: quote.id })
-      .catch((err) => console.error('[EnterpriseCrmContext] createSalesOrder failed on D1:', err));
+      const now = new Date().toISOString();
+      setQuotations((prev) =>
+        prev.map((q) =>
+          q.id === quotationId
+            ? {
+                ...q,
+                status: 'Converted' as const,
+                salesOrderId: savedOrder.id,
+                salesOrderNumber: savedOrder.orderNumber,
+                convertedOrderId: savedOrder.id,
+                convertedAt: now,
+                history: [
+                  ...(q.history || []),
+                  {
+                    id: `hist-${Date.now()}`,
+                    action: `Converted to Sales Order ${savedOrder.orderNumber}`,
+                    date: now,
+                    user: 'System',
+                    role: 'User',
+                    remarks: `Generated Sales Order Ref: ${savedOrder.orderNumber}`,
+                  },
+                ],
+              }
+            : q
+        )
+      );
 
-    quotationApiService
-      .updateQuotation(quote.id, {
+      await quotationApiService.updateQuotation(quote.id, {
         status: 'Converted',
-        convertedOrderId: newOrder.id,
-        salesOrderNumber: newOrder.orderNumber,
-      })
-      .catch((err) => console.error('[EnterpriseCrmContext] updateQuotation conversion failed on D1:', err));
+        convertedOrderId: savedOrder.id,
+        salesOrderNumber: savedOrder.orderNumber,
+      });
 
-    emitUpdate('crm_orders_updated');
-    emitUpdate('crm_quotations_updated');
-    return newOrder;
+      emitUpdate('crm_orders_updated');
+      emitUpdate('crm_quotations_updated');
+      return savedOrder;
+    } catch (err) {
+      console.error('[EnterpriseCrmContext] convertQuotationToSalesOrder failed on D1:', err);
+      setSalesOrders((prev) => prev.filter((o) => o.id !== uniqueOrderId));
+      throw err;
+    }
   };
 
   // =========================================================================

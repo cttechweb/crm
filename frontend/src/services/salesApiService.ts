@@ -25,6 +25,26 @@ import type {
 } from '@/types/enterprise-crm';
 
 // ============================================================================
+// SHARED SEQUENTIAL CODE GENERATOR (Avoids tiny Math.random() collisions)
+// ============================================================================
+export function getNextPrefixedCode(
+  existingCodes: Array<string | undefined | null>,
+  prefix: string,
+  baseStart: number
+): string {
+  let maxNum = baseStart;
+  for (const code of existingCodes) {
+    if (!code || !code.startsWith(prefix)) continue;
+    const tail = code.slice(prefix.length);
+    if (/^\d+$/.test(tail)) {
+      const parsed = parseInt(tail, 10);
+      if (parsed > maxNum) maxNum = parsed;
+    }
+  }
+  return `${prefix}${maxNum + 1}`;
+}
+
+// ============================================================================
 // 1. OPPORTUNITIES SERVICE
 // ============================================================================
 export function mapBackendOpportunityToFrontend(row: any): CrmSalesOpportunity {
@@ -106,8 +126,7 @@ export const opportunityApiService = {
       opportunity: any;
       message?: string;
     }>('/api/opportunities', {
-      body: {
-        id: data.id,
+      id: data.id,
         opportunityCode: data.opportunityCode,
         opportunity_code: data.opportunityCode,
         title: data.title,
@@ -139,7 +158,6 @@ export const opportunityApiService = {
           }
           return raw;
         })(),
-      },
     });
 
     return {
@@ -154,9 +172,7 @@ export const opportunityApiService = {
     const res = await apiClient.put<{
       success: boolean;
       opportunity: any;
-    }>(`/api/opportunities/${id}`, {
-      body: data,
-    });
+    }>(`/api/opportunities/${id}`, data);
 
     return mapBackendOpportunityToFrontend(res.opportunity);
   },
@@ -251,9 +267,7 @@ export const quotationApiService = {
     const res = await apiClient.post<{
       success: boolean;
       quotation: any;
-    }>('/api/quotations', {
-      body: data,
-    });
+    }>('/api/quotations', data);
 
     return mapBackendQuotationToFrontend(res.quotation);
   },
@@ -262,9 +276,7 @@ export const quotationApiService = {
     const res = await apiClient.put<{
       success: boolean;
       quotation: any;
-    }>(`/api/quotations/${id}`, {
-      body: data,
-    });
+    }>(`/api/quotations/${id}`, data);
 
     return mapBackendQuotationToFrontend(res.quotation);
   },
@@ -459,9 +471,7 @@ export const invoiceApiService = {
     const res = await apiClient.post<{
       success: boolean;
       invoice: any;
-    }>('/api/invoices', {
-      body: data,
-    });
+    }>('/api/invoices', data);
 
     return mapBackendInvoiceToFrontend(res.invoice);
   },
@@ -470,9 +480,7 @@ export const invoiceApiService = {
     const res = await apiClient.put<{
       success: boolean;
       invoice: any;
-    }>(`/api/invoices/${id}`, {
-      body: data,
-    });
+    }>(`/api/invoices/${id}`, data);
 
     return mapBackendInvoiceToFrontend(res.invoice);
   },

@@ -59,6 +59,7 @@ import { CezconDateInput } from '@/components/ui/CezconDateInput';
 import { CezconTimeInput } from '@/components/ui/CezconTimeInput';
 import { getLiveProducts } from '@/services/productApiService';
 import { appConfigApiService } from '@/services/extendedApiService';
+import { getNextPrefixedCode } from '@/services/salesApiService';
 import type { ProductSettingItem } from '@/types/settings';
 
 const COUNTRY_CODES_LIST = [
@@ -537,7 +538,13 @@ export function CezconOrderModule() {
   };
   const [pointOfContact, setPointOfContact] = useState('Select Customer First');
   const [sourceName, setSourceName] = useState('');
-  const [orderNumber, setOrderNumber] = useState(`CTSO#${Math.floor(3900 + Math.random() * 100)}`);
+  const [orderNumber, setOrderNumber] = useState(() =>
+    getNextPrefixedCode(
+      (salesOrders || []).map((o) => o.orderNumber),
+      'CTSO#',
+      3900
+    )
+  );
   const [commercialOfferNumber, setCommercialOfferNumber] = useState('');
   const [opportunityNumber, setOpportunityNumber] = useState('');
   const [leadNumber, setLeadNumber] = useState('');
@@ -763,7 +770,13 @@ export function CezconOrderModule() {
     setOrderOwner(currentUser?.name || '');
     setPointOfContact('Select Customer First');
     setSourceName('');
-    setOrderNumber(`CTSO#${Math.floor(3900 + Math.random() * 100)}`);
+    setOrderNumber(
+      getNextPrefixedCode(
+        (salesOrders || []).map((o) => o.orderNumber),
+        'CTSO#',
+        3900
+      )
+    );
     setCommercialOfferNumber('');
     setOpportunityNumber('');
     setLeadNumber('');
@@ -1395,11 +1408,11 @@ export function CezconOrderModule() {
 
     try {
       if (orderToEdit) {
-        await updateSalesOrder(orderToEdit.id, orderData);
-        alert(`Order ${orderNumber} updated successfully!`);
+        const saved = await updateSalesOrder(orderToEdit.id, orderData);
+        alert(`Order ${saved?.orderNumber || orderNumber} updated successfully!`);
       } else {
-        await addSalesOrder(orderData as any);
-        alert(`Order ${orderNumber} created successfully!`);
+        const saved = await addSalesOrder(orderData as any);
+        alert(`Order ${saved?.orderNumber || orderNumber} created successfully!`);
       }
 
       setViewMode('table');

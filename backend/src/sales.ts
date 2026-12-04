@@ -73,6 +73,52 @@ function canUserAccessRecord(
   return false;
 }
 
+/**
+ * Ensures a generated/submitted document number does not collide with an existing
+ * row in D1 (including other owners' records or soft-deleted rows blocked by UNIQUE).
+ */
+async function ensureUniqueDocumentNumber(
+  db: D1Database,
+  table: 'quotations' | 'sales_orders' | 'invoices',
+  column: 'quotation_number' | 'order_number' | 'invoice_number',
+  requestedNumber: string,
+  defaultPrefix: string
+): Promise<string> {
+  const candidate = requestedNumber.trim() || `${defaultPrefix}${Date.now().toString().slice(-4)}`;
+  const exists = await db
+    .prepare(`SELECT 1 FROM ${table} WHERE ${column} = ? LIMIT 1`)
+    .bind(candidate)
+    .first();
+  if (!exists) return candidate;
+
+  const match = candidate.match(/^(.*?)(\d+)$/);
+  const prefix = match && match[1] ? match[1] : defaultPrefix;
+  const startNum = match ? parseInt(match[2], 10) : 1000;
+
+  const rows = await db
+    .prepare(`SELECT ${column} as val FROM ${table} WHERE ${column} LIKE ?`)
+    .bind(`${prefix}%`)
+    .all<{ val: string }>();
+
+  const existingSet = new Set<string>();
+  let maxNum = startNum;
+  for (const r of rows.results || []) {
+    if (!r.val) continue;
+    existingSet.add(r.val);
+    const tail = r.val.slice(prefix.length);
+    if (/^\d+$/.test(tail)) {
+      const parsed = parseInt(tail, 10);
+      if (parsed > maxNum) maxNum = parsed;
+    }
+  }
+
+  let next = maxNum + 1;
+  while (existingSet.has(`${prefix}${next}`)) {
+    next++;
+  }
+  return `${prefix}${next}`;
+}
+
 // ============================================================================
 // 1. OPPORTUNITIES APP (/api/opportunities)
 // ============================================================================
@@ -455,7 +501,14 @@ quotationsApp.post('/', async (c) => {
   }
 
   const id = body.id || `qtn_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const quoteNumber = body.quotationNumber || body.quotation_number || `QTN-${Date.now().toString().slice(-4)}`;
+  const rawQuoteNumber = body.quotationNumber || body.quotation_number || `QTN-${Date.now().toString().slice(-4)}`;
+  const quoteNumber = await ensureUniqueDocumentNumber(
+    c.env.DB,
+    'quotations',
+    'quotation_number',
+    rawQuoteNumber,
+    'CTSQ#'
+  );
   const customer = body.customer;
   const customerId = body.customerId || body.customer_id || null;
   const contactPerson = body.contactPerson || body.contact_person || '';
@@ -990,7 +1043,14 @@ salesOrdersApp.post('/', async (c) => {
   }
 
   const id = body.id || `ord_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const orderNumber = body.orderNumber || body.order_number || `SO-${Date.now().toString().slice(-4)}`;
+  const rawOrderNumber = body.orderNumber || body.order_number || `SO-${Date.now().toString().slice(-4)}`;
+  const orderNumber = await ensureUniqueDocumentNumber(
+    c.env.DB,
+    'sales_orders',
+    'order_number',
+    rawOrderNumber,
+    'CTSO#'
+  );
   const opportunityRef = body.opportunityRef || body.opportunity_ref || '';
   const customer = body.customer;
   const contactPerson = body.contactPerson || body.contact_person || '';
@@ -1334,7 +1394,14 @@ invoicesApp.post('/', async (c) => {
   }
 
   const id = body.id || `inv_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const invoiceNumber = body.invoiceNumber || body.invoice_number || `CTINV#${Math.floor(10000 + Math.random() * 90000)}`;
+  const rawInvoiceNumber = body.invoiceNumber || body.invoice_number || `CTINV#${Math.floor(10000 + Math.random() * 90000)}`;
+  const invoiceNumber = await ensureUniqueDocumentNumber(
+    c.env.DB,
+    'invoices',
+    'invoice_number',
+    rawInvoiceNumber,
+    'CTINV#'
+  );
   const orderRef = body.orderRef || body.order_ref || '';
   const orderId = body.orderId || body.order_id || null;
   const opportunityOrderRef = body.opportunityOrderRef || body.opportunity_order_ref || '';

@@ -33,6 +33,7 @@ import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { authMockService } from '@/services/authMockService';
 import { CrmSalesOpportunity, DealStage } from '@/types/enterprise-crm';
 import { appConfigApiService } from '@/services/extendedApiService';
+import { getNextPrefixedCode } from '@/services/salesApiService';
 import { cn } from '@/lib/utils';
 import { CezconUploadOpportunityModule } from './CezconUploadOpportunityModule';
 
@@ -191,8 +192,13 @@ export function CezconOpportunityModule({ initialCreate = false }: CezconOpportu
       setFormCampaign(target.campaign || 'Direct Sales / Walk-in');
       setFormDescription(target.subtitle || target.title || '');
     } else {
-      const randNum = Math.floor(7120 + Math.random() * 100);
-      setFormCode(`CTEQ#${randNum}`);
+      setFormCode(
+        getNextPrefixedCode(
+          (salesOpportunities || []).map((o) => o.opportunityCode),
+          'CTEQ#',
+          7100
+        )
+      );
       setFormLeadNumber('');
       setFormTitle('');
       setFormCustomer('');
@@ -267,7 +273,7 @@ export function CezconOpportunityModule({ initialCreate = false }: CezconOpportu
   };
 
   // Submit Handler
-  const handleSubmitForm = (e: React.FormEvent) => {
+  const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTitle.trim() || !formCustomer.trim()) {
       alert('Please fill in Opportunity Title and Customer');
@@ -278,7 +284,13 @@ export function CezconOpportunityModule({ initialCreate = false }: CezconOpportu
       id: oppToEdit?.id || `opp_${Date.now()}`,
       title: formTitle.trim(),
       subtitle: formDescription.trim() || undefined,
-      opportunityCode: formCode || `CTEQ#${Math.floor(7100 + Math.random() * 200)}`,
+      opportunityCode:
+        formCode ||
+        getNextPrefixedCode(
+          (salesOpportunities || []).map((o) => o.opportunityCode),
+          'CTEQ#',
+          7100
+        ),
       leadNumber: formLeadNumber.trim() || undefined,
       customer: formCustomer.trim(),
       contactPerson: formContactPerson.trim() || undefined,
@@ -298,16 +310,21 @@ export function CezconOpportunityModule({ initialCreate = false }: CezconOpportu
       createdAt: oppToEdit?.createdAt || new Date().toISOString(),
     };
 
-    if (oppToEdit) {
-      updateOpportunity(payload.id, payload);
-      showToast(`Opportunity "${payload.title}" updated successfully!`);
-    } else {
-      addOpportunity(payload);
-      showToast(`Opportunity "${payload.title}" created successfully!`);
-    }
+    try {
+      if (oppToEdit) {
+        await updateOpportunity(payload.id, payload);
+        showToast(`Opportunity "${payload.title}" updated successfully!`);
+      } else {
+        await addOpportunity(payload);
+        showToast(`Opportunity "${payload.title}" created successfully!`);
+      }
 
-    setIsCreating(false);
-    setOppToEdit(null);
+      setIsCreating(false);
+      setOppToEdit(null);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save opportunity to the server. Please try again.';
+      alert(`Could not save Opportunity "${payload.title}": ${msg}`);
+    }
   };
 
   // Filtered Opportunities based on Subtab, Search and Sidebar Filters

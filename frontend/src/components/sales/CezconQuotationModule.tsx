@@ -38,6 +38,7 @@ import { CrmQuotation } from '@/types/enterprise-crm';
 import { QuotationVoucherModal } from '@/components/sales/QuotationVoucherModal';
 import { CezconDateInput } from '@/components/ui/CezconDateInput';
 import { proformaApiService } from '@/services/salesAuxiliaryApiService';
+import { getNextPrefixedCode } from '@/services/salesApiService';
 import { cn } from '@/lib/utils';
 
 interface CezconQuotationModuleProps {
@@ -257,8 +258,13 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
           const todayStr = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
           setFormQuoteDate(todayStr);
           if (!formQuoteNumber) {
-            const randNum = Math.floor(4300 + Math.random() * 200);
-            setFormQuoteNumber(`CTSQ#${randNum}`);
+            setFormQuoteNumber(
+              getNextPrefixedCode(
+                (crmQuotations || []).map((q) => q.quotationNumber),
+                'CTSQ#',
+                4300
+              )
+            );
           }
         }
       }
@@ -295,8 +301,13 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
       setFormQuoteType('File Upload');
       setFormUpdateOppAmount(true);
     } else {
-      const randNum = Math.floor(4300 + Math.random() * 200);
-      setFormQuoteNumber(`CTSQ#${randNum}`);
+      setFormQuoteNumber(
+        getNextPrefixedCode(
+          (crmQuotations || []).map((q) => q.quotationNumber),
+          'CTSQ#',
+          4300
+        )
+      );
       const todayStr = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
       setFormQuoteDate(todayStr);
       setFormOppId('');
@@ -490,7 +501,7 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
   };
 
   // Save Quotation
-  const handleSubmitForm = (e: React.FormEvent) => {
+  const handleSubmitForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formQuoteNumber) return;
 
@@ -549,20 +560,25 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
       items: quoteItems,
     };
 
-    if (quoteToEdit) {
-      updateQuotation(finalQuote.id, finalQuote);
-    } else {
-      addQuotation(finalQuote);
-    }
+    try {
+      if (quoteToEdit) {
+        await updateQuotation(finalQuote.id, finalQuote);
+      } else {
+        await addQuotation(finalQuote);
+      }
 
-    if (formUpdateOppAmount && formOppId) {
-      updateOpportunity(formOppId, {
-        amount: grandTotal,
-      });
-    }
+      if (formUpdateOppAmount && formOppId) {
+        await updateOpportunity(formOppId, {
+          amount: grandTotal,
+        });
+      }
 
-    setIsCreating(false);
-    setQuoteToEdit(null);
+      setIsCreating(false);
+      setQuoteToEdit(null);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save commercial offer to the server. Please try again.';
+      alert(`Could not save Commercial Offer ${formQuoteNumber}: ${msg}`);
+    }
   };
 
   // Open Add Proforma Invoice form
@@ -631,13 +647,18 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
       window.dispatchEvent(new Event('crm_proformas_updated'));
     } catch (err) {}
 
-    convertQuotationToSalesOrder(proformaTargetQuote.id);
-    updateQuotation(proformaTargetQuote.id, {
-      ...proformaTargetQuote,
-      status: 'Approved',
-    });
+    try {
+      await convertQuotationToSalesOrder(proformaTargetQuote.id);
+      await updateQuotation(proformaTargetQuote.id, {
+        ...proformaTargetQuote,
+        status: 'Approved',
+      });
 
-    setProformaTargetQuote(null);
+      setProformaTargetQuote(null);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to convert quotation to Sales Order.';
+      alert(`Conversion failed: ${msg}`);
+    }
   };
 
   // Open Revise Quotation Form
@@ -790,7 +811,7 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
   const numRevAdjustment = Number(revAdjustment) || 0;
   const revTotalAmount = revSubTotal + numRevAdjustment;
 
-  const handleSubmitRevise = (e: React.FormEvent) => {
+  const handleSubmitRevise = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviseTargetQuote) return;
 
@@ -832,18 +853,23 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
       })),
     };
 
-    addQuotation(revisedQuote);
+    try {
+      await addQuotation(revisedQuote);
 
-    if (revUpdateOppAmount && reviseTargetQuote.opportunityId) {
-      updateOpportunity(reviseTargetQuote.opportunityId, {
-        amount: revTotalAmount,
-      });
+      if (revUpdateOppAmount && reviseTargetQuote.opportunityId) {
+        await updateOpportunity(reviseTargetQuote.opportunityId, {
+          amount: revTotalAmount,
+        });
+      }
+
+      setReviseTargetQuote(null);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save revised commercial offer.';
+      alert(`Could not save Revision ${revisedNumber}: ${msg}`);
     }
-
-    setReviseTargetQuote(null);
   };
 
-  const handleSubmitEdit = (e: React.FormEvent) => {
+  const handleSubmitEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quoteToEdit) return;
 
@@ -882,15 +908,20 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
       })),
     };
 
-    updateQuotation(quoteToEdit.id, updatedQuote);
+    try {
+      await updateQuotation(quoteToEdit.id, updatedQuote);
 
-    if (revUpdateOppAmount && quoteToEdit.opportunityId) {
-      updateOpportunity(quoteToEdit.opportunityId, {
-        amount: revTotalAmount,
-      });
+      if (revUpdateOppAmount && quoteToEdit.opportunityId) {
+        await updateOpportunity(quoteToEdit.opportunityId, {
+          amount: revTotalAmount,
+        });
+      }
+
+      setQuoteToEdit(null);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to update commercial offer.';
+      alert(`Could not update Commercial Offer ${updatedQuote.quotationNumber}: ${msg}`);
     }
-
-    setQuoteToEdit(null);
   };
 
   // 🛡️ Strict Role-Based Visibility
@@ -997,7 +1028,7 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
     );
   };
 
-  const handleConvertToOrder = (quote: CrmQuotation) => {
+  const handleConvertToOrder = async (quote: CrmQuotation) => {
     if (!canConvertQuotation(currentUser)) {
       alert('You do not have permission to convert quotations to Sales Orders.');
       return;
@@ -1007,9 +1038,14 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
       return;
     }
     if (confirm(`Convert quotation ${quote.quotationNumber} for ${quote.customer} into an official Sales Order?`)) {
-      const newOrder = convertQuotationToSalesOrder(quote.id);
-      if (newOrder) {
-        alert(`Successfully converted quotation to Sales Order: ${newOrder.orderNumber}`);
+      try {
+        const newOrder = await convertQuotationToSalesOrder(quote.id);
+        if (newOrder) {
+          alert(`Successfully converted quotation to Sales Order: ${newOrder.orderNumber}`);
+        }
+      } catch (err: any) {
+        const msg = err?.message || 'Failed to convert quotation to Sales Order.';
+        alert(`Could not convert quotation ${quote.quotationNumber}: ${msg}`);
       }
     }
   };
