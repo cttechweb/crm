@@ -567,7 +567,7 @@ function PurchasePageInner() {
 
   const [isAddSupplierModalOpen, setIsAddSupplierModalOpen] = useState(false);
   const [supplierExtraMetaMap, setSupplierExtraMetaMap] = useState<Record<string, SupplierExtraMeta>>({});
-  const getInitialSupplierForm = () => ({
+  const getInitialSupplierForm = (defaultOwner = '') => ({
     name: '',
     companyName: '',
     trn: '',
@@ -578,7 +578,7 @@ function PurchasePageInner() {
     address: '',
     paymentTerms: '30 Days',
     status: 'Active',
-    owner: currentUser?.name || '',
+    owner: defaultOwner,
     companyGroup: '',
     tags: '',
     source: '',
@@ -588,7 +588,7 @@ function PurchasePageInner() {
     noOfEmployees: '',
     website: '',
   });
-  const [newSupplierForm, setNewSupplierForm] = useState(getInitialSupplierForm);
+  const [newSupplierForm, setNewSupplierForm] = useState(() => getInitialSupplierForm());
   const [activeSupplierDropdownId, setActiveSupplierDropdownId] = useState<string | null>(null);
   const [editingSupplierId, setEditingSupplierId] = useState<string | null>(null);
   const [viewingSupplier, setViewingSupplier] = useState<any | null>(null);
