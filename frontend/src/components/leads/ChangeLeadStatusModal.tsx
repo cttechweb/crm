@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, ChevronDown, Plus, Check } from 'lucide-react';
 import { CrmLead, LeadRating, LeadStatus } from '@/types/enterprise-crm';
+import { appConfigApiService } from '@/services/extendedApiService';
 import { cn } from '@/lib/utils';
 
 export function getRatingBadgeClass(rating?: string) {
@@ -66,22 +67,15 @@ export function ChangeLeadStatusModal({
   const [isAddingNewStatus, setIsAddingNewStatus] = useState<boolean>(false);
   const [newStatusInput, setNewStatusInput] = useState<string>('');
 
-  // Load custom statuses from localStorage
+  // Load custom statuses from D1
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('crm_lead_custom_statuses');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            const combined = Array.from(new Set([...DEFAULT_STATUSES, ...parsed]));
-            setAvailableStatuses(combined);
-          }
-        }
-      } catch (e) {
-        console.error('Error loading custom statuses:', e);
+    if (!isOpen) return;
+    appConfigApiService.getConfig<string[]>('crm_lead_custom_statuses').then((parsed) => {
+      if (Array.isArray(parsed)) {
+        const combined = Array.from(new Set([...DEFAULT_STATUSES, ...parsed]));
+        setAvailableStatuses(combined);
       }
-    }
+    });
   }, [isOpen]);
 
   useEffect(() => {
@@ -108,12 +102,10 @@ export function ChangeLeadStatusModal({
     setIsAddingNewStatus(false);
     setNewStatusInput('');
 
-    if (typeof window !== 'undefined') {
-      try {
-        const customOnly = updated.filter((s) => !DEFAULT_STATUSES.includes(s));
-        localStorage.setItem('crm_lead_custom_statuses', JSON.stringify(customOnly));
-      } catch (e) {}
-    }
+    const customOnly = updated.filter((s) => !DEFAULT_STATUSES.includes(s));
+    appConfigApiService
+      .setConfig('crm_lead_custom_statuses', customOnly, 'lead_statuses')
+      .catch((e) => console.error('Failed to persist custom lead statuses to D1:', e));
   };
 
   const handleSelectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {

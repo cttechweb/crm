@@ -33,6 +33,7 @@ import {
   purchaseQuotationApiService,
   supplierApiService,
 } from '@/services/procurementApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
 import { MockAuthUser } from '@/services/authMockService';
 
 interface QuotationComparisonProps {
@@ -79,31 +80,25 @@ export function QuotationComparison({
   const [formOtherCosts, setFormOtherCosts] = useState<number>(0);
   const [formLeadTimeDays, setFormLeadTimeDays] = useState<number>(7);
   const [formPaymentTerms, setFormPaymentTerms] = useState('Net 30 Days');
-  const [paymentTermsList, setPaymentTermsList] = useState<string[]>(() => {
-    const defaults = [
-      'Net 30 Days',
-      'Net 60 Days',
-      'Net 90 Days',
-      'Cash on Delivery (COD)',
-      '100% Advance',
-      '50% Advance, 50% on Delivery',
-      '30% Advance, 70% on Dispatch',
-    ];
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_custom_payment_terms');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return Array.from(new Set([...defaults, ...parsed]));
-          }
-        }
-      } catch {}
-    }
-    return defaults;
-  });
+  const [paymentTermsList, setPaymentTermsList] = useState<string[]>([
+    'Net 30 Days',
+    'Net 60 Days',
+    'Net 90 Days',
+    'Cash on Delivery (COD)',
+    '100% Advance',
+    '50% Advance, 50% on Delivery',
+    '30% Advance, 70% on Dispatch',
+  ]);
   const [showNewTermInput, setShowNewTermInput] = useState(false);
   const [newTermText, setNewTermText] = useState('');
+
+  useEffect(() => {
+    appConfigApiService.getConfig<string[]>('crm_custom_payment_terms').then((parsed) => {
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        setPaymentTermsList((prev) => Array.from(new Set([...prev, ...parsed])));
+      }
+    });
+  }, []);
 
   const handleAddNewPaymentTerm = () => {
     const trimmed = newTermText.trim();
@@ -111,11 +106,9 @@ export function QuotationComparison({
     const updated = Array.from(new Set([...paymentTermsList, trimmed]));
     setPaymentTermsList(updated);
     setFormPaymentTerms(trimmed);
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('crm_custom_payment_terms', JSON.stringify(updated));
-      } catch {}
-    }
+    appConfigApiService
+      .setConfig('crm_custom_payment_terms', updated, 'payment_terms')
+      .catch((e) => console.error('Failed to persist payment terms to D1:', e));
     setNewTermText('');
     setShowNewTermInput(false);
   };
@@ -139,51 +132,11 @@ export function QuotationComparison({
     );
   }, [formSubtotal, formTaxAmount, formShippingCost, formInstallationCost, formOtherCosts]);
 
-  // Robust supplier loader merging API suppliers and any locally added suppliers
+  // Authoritative D1 supplier loader
   const loadSuppliersData = useCallback(async () => {
     try {
-      supplierApiService.migrateLocalSuppliersToDatabase().catch(() => {});
       const suppRes = await supplierApiService.getSuppliers({ limit: 100 });
-      let list: CrmSupplier[] = [];
-      if (suppRes.success && suppRes.suppliers) {
-        list = [...suppRes.suppliers];
-      }
-
-      // Check localStorage to immediately reflect suppliers created in the current browser session
-      if (typeof window !== 'undefined') {
-        const raw = localStorage.getItem('crm_suppliers_list');
-        if (raw) {
-          try {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((localSup: any) => {
-                const sName = (localSup.supplierName || localSup.name || '').trim();
-                if (!sName) return;
-                const alreadyExists = list.some(
-                  (s) =>
-                    s.id === localSup.id ||
-                    (s.supplierName && s.supplierName.toLowerCase() === sName.toLowerCase()) ||
-                    ((s as any).name && (s as any).name.toLowerCase() === sName.toLowerCase())
-                );
-                if (!alreadyExists) {
-                  list.push({
-                    id: localSup.id,
-                    slNo: localSup.slNo || list.length + 1,
-                    supplierName: sName,
-                    companyName: localSup.companyName,
-                    trn: localSup.trn,
-                    contactPerson: localSup.contactPerson || sName,
-                    email: localSup.email,
-                    phone: localSup.phone || localSup.contact || '',
-                    paymentTerms: localSup.paymentTerms || '30 Days',
-                    status: localSup.status || 'Active',
-                  });
-                }
-              });
-            }
-          } catch {}
-        }
-      }
+      const list: CrmSupplier[] = suppRes.success && suppRes.suppliers ? [...suppRes.suppliers] : [];
       setSuppliers(list);
     } catch (err: any) {
       console.error('Failed to load suppliers in QuotationComparison:', err);

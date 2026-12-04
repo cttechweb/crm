@@ -1,7 +1,7 @@
 /**
- * Mock Admin Management Service
- * Provides reactive persistence in localStorage with standard async signatures
- * designed for seamless 1:1 replacement with real backend APIs in Phase 2/3:
+ * Admin Management Service
+ * Provides reactive persistence in Cloudflare D1 via appConfigApiService & userApiService
+ * designed for seamless 1:1 backend integration:
  * - POST /api/auth/login
  * - POST /api/admins
  * - GET /api/admins
@@ -10,6 +10,9 @@
  * - PATCH /api/admins/:id/status
  * - DELETE /api/admins/:id
  */
+
+import { appConfigApiService } from '@/services/extendedApiService';
+import { userApiService } from '@/services/userApiService';
 
 export type UserRole = 'super_admin' | 'admin' | 'manager' | 'employee' | 'worker';
 export type AdminStatus = 'Active' | 'Inactive';
@@ -69,70 +72,76 @@ const INITIAL_ADMINS: AdminAccount[] = [
 ];
 
 const STORAGE_KEY = 'crm_admin_accounts_list';
+let memAdmins: AdminAccount[] = [...INITIAL_ADMINS];
+let memAdminsLoaded = false;
 
-function getStoredAdmins(): AdminAccount[] {
+async function fetchStoredAdmins(): Promise<AdminAccount[]> {
   if (typeof window === 'undefined') return INITIAL_ADMINS;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(INITIAL_ADMINS));
-      return INITIAL_ADMINS;
+    const remote = await appConfigApiService.getConfig<AdminAccount[]>(STORAGE_KEY);
+    if (Array.isArray(remote) && remote.length > 0) {
+      memAdmins = remote;
+      memAdminsLoaded = true;
+      return remote;
     }
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_ADMINS;
+    if (!memAdminsLoaded) {
+      await appConfigApiService.setConfig(STORAGE_KEY, INITIAL_ADMINS, 'admins');
+      memAdminsLoaded = true;
+    }
+    return memAdmins;
   } catch {
-    return INITIAL_ADMINS;
+    return memAdmins;
   }
 }
 
-function syncAdminsToCezcon(admins: AdminAccount[]): void {
-  if (typeof window === 'undefined') return;
+async function syncAdminsToD1Users(admins: AdminAccount[]): Promise<void> {
   try {
-    const raw = localStorage.getItem('cezcon_crm_users_list');
-    const usersList: any[] = raw ? JSON.parse(raw) : [];
-
-    admins.forEach((admin) => {
-      const existingIdx = usersList.findIndex(
+    const userListResp = await userApiService.getUsers({ limit: 500 });
+    const existingUsers = userListResp.users || [];
+    for (const admin of admins) {
+      const existing = existingUsers.find(
         (u) => (u.email && u.email.toLowerCase() === admin.email.toLowerCase()) || u.id === admin.id
       );
-      const userObj = {
-        id: admin.id,
-        name: admin.name,
-        email: admin.email,
-        username: admin.username.includes('@') ? admin.username : `${admin.username}@cooltechuae.com`,
-        profileType: 'Admin',
-        designation: admin.designation || 'Admin',
-        department: admin.department || 'Administration',
-        phone: admin.phone || '+971 55 485 3829',
-        status: admin.status,
-        isAdmin: true,
-        role: 'Admin',
-        loginPermission: 'Web & Mobile',
-        avatarImage: admin.avatar,
-      };
-      if (existingIdx >= 0) {
-        usersList[existingIdx] = { ...usersList[existingIdx], ...userObj };
+      if (existing) {
+        await userApiService.updateUser(existing.id, {
+          full_name: admin.name,
+          email: admin.email,
+          role: 'ADMIN',
+          designation: admin.designation || 'Admin',
+          department: admin.department || 'Administration',
+          phone: admin.phone || '+971 55 485 3829',
+          is_active: admin.status === 'Active' ? 1 : 0,
+        }).catch(() => {});
       } else {
-        usersList.unshift(userObj);
+        await userApiService.createUser({
+          firebase_uid: admin.id || `crm_adm_${Date.now()}`,
+          full_name: admin.name,
+          email: admin.email,
+          username: admin.username,
+          role: 'ADMIN',
+          designation: admin.designation || 'Admin',
+          department: admin.department || 'Administration',
+          phone: admin.phone || '+971 55 485 3829',
+          is_active: admin.status === 'Active' ? 1 : 0,
+        }).catch(() => {});
       }
-    });
-
-    localStorage.setItem('cezcon_crm_users_list', JSON.stringify(usersList));
+    }
   } catch (err) {
-    console.error('Failed to sync admins to cezcon users:', err);
+    console.error('Failed to sync admins to D1 users:', err);
   }
 }
 
-function saveStoredAdmins(admins: AdminAccount[]): void {
+async function saveStoredAdmins(admins: AdminAccount[]): Promise<void> {
+  memAdmins = admins;
+  memAdminsLoaded = true;
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(admins));
-    syncAdminsToCezcon(admins);
+    await appConfigApiService.setConfig(STORAGE_KEY, admins, 'admins');
+    await syncAdminsToD1Users(admins);
     window.dispatchEvent(new Event('crm_admins_updated'));
     window.dispatchEvent(new Event('crm_users_updated'));
-    window.dispatchEvent(new Event('storage'));
   } catch (err) {
-    console.error('Failed to save admins to localStorage:', err);
+    console.error('Failed to save admins to backend:', err);
   }
 }
 
@@ -142,8 +151,7 @@ export const adminMockService = {
    * Retrieves paginated, filtered, and searched Admins list
    */
   async getAdmins(params: AdminListParams = {}): Promise<AdminListResponse> {
-    await new Promise((res) => setTimeout(res, 200));
-    const all = getStoredAdmins();
+    const all = await fetchStoredAdmins();
     const search = (params.search || '').trim().toLowerCase();
     const status = params.status || 'All';
     const page = params.page || 1;
@@ -180,8 +188,7 @@ export const adminMockService = {
    * GET /api/admins/:id
    */
   async getAdminById(id: string): Promise<AdminAccount | null> {
-    await new Promise((res) => setTimeout(res, 150));
-    const all = getStoredAdmins();
+    const all = await fetchStoredAdmins();
     return all.find((a) => a.id === id) || null;
   },
 
@@ -192,8 +199,7 @@ export const adminMockService = {
   async createAdmin(
     data: Omit<AdminAccount, 'id' | 'createdAt' | 'updatedAt' | 'role'>
   ): Promise<{ success: boolean; admin?: AdminAccount; error?: string }> {
-    await new Promise((res) => setTimeout(res, 350));
-    const all = getStoredAdmins();
+    const all = await fetchStoredAdmins();
 
     // Check duplicate email or username
     const normalizedEmail = data.email.trim().toLowerCase();
@@ -221,7 +227,7 @@ export const adminMockService = {
     };
 
     const updatedList = [newAdmin, ...all];
-    saveStoredAdmins(updatedList);
+    await saveStoredAdmins(updatedList);
 
     return { success: true, admin: newAdmin };
   },
@@ -234,8 +240,7 @@ export const adminMockService = {
     id: string,
     updates: Partial<Omit<AdminAccount, 'id' | 'role' | 'createdAt'>>
   ): Promise<{ success: boolean; admin?: AdminAccount; error?: string }> {
-    await new Promise((res) => setTimeout(res, 300));
-    const all = getStoredAdmins();
+    const all = await fetchStoredAdmins();
     const index = all.findIndex((a) => a.id === id);
 
     if (index === -1) {
@@ -249,7 +254,7 @@ export const adminMockService = {
     };
 
     all[index] = updatedRecord;
-    saveStoredAdmins(all);
+    await saveStoredAdmins(all);
 
     return { success: true, admin: updatedRecord };
   },
@@ -259,8 +264,7 @@ export const adminMockService = {
    * Toggles an Admin between Active and Inactive
    */
   async toggleAdminStatus(id: string): Promise<{ success: boolean; newStatus?: AdminStatus; error?: string }> {
-    await new Promise((res) => setTimeout(res, 200));
-    const all = getStoredAdmins();
+    const all = await fetchStoredAdmins();
     const target = all.find((a) => a.id === id);
 
     if (!target) {
@@ -270,7 +274,7 @@ export const adminMockService = {
     const newStatus: AdminStatus = target.status === 'Active' ? 'Inactive' : 'Active';
     target.status = newStatus;
     target.updatedAt = new Date().toISOString().split('T')[0];
-    saveStoredAdmins(all);
+    await saveStoredAdmins(all);
 
     return { success: true, newStatus };
   },
@@ -279,15 +283,14 @@ export const adminMockService = {
    * DELETE /api/admins/:id
    */
   async deleteAdmin(id: string): Promise<{ success: boolean; error?: string }> {
-    await new Promise((res) => setTimeout(res, 250));
-    const all = getStoredAdmins();
+    const all = await fetchStoredAdmins();
     const filtered = all.filter((a) => a.id !== id);
 
     if (filtered.length === all.length) {
       return { success: false, error: 'Admin record not found.' };
     }
 
-    saveStoredAdmins(filtered);
+    await saveStoredAdmins(filtered);
     return { success: true };
   },
 
@@ -341,7 +344,7 @@ export const adminMockService = {
     }
 
     // Lookup in Dynamic Admin Accounts List
-    const allAdmins = getStoredAdmins();
+    const allAdmins = await fetchStoredAdmins();
     const match = allAdmins.find(
       (a) =>
         (a.email.toLowerCase() === cleanIdentifier || a.username.toLowerCase() === cleanIdentifier) &&

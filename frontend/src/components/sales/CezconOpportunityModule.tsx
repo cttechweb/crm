@@ -32,6 +32,7 @@ import {
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { authMockService } from '@/services/authMockService';
 import { CrmSalesOpportunity, DealStage } from '@/types/enterprise-crm';
+import { appConfigApiService } from '@/services/extendedApiService';
 import { cn } from '@/lib/utils';
 import { CezconUploadOpportunityModule } from './CezconUploadOpportunityModule';
 
@@ -104,36 +105,27 @@ export function CezconOpportunityModule({ initialCreate = false }: CezconOpportu
   const [formOwner, setFormOwner] = useState('');
   const [isQuickAddOwnerOpen, setIsQuickAddOwnerOpen] = useState(false);
   const [newOwnerName, setNewOwnerName] = useState('');
-  const [customOwners, setCustomOwners] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved =
-          localStorage.getItem('cezcon_opportunity_owners') ||
-          localStorage.getItem('crm_opportunity_owners');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const LEGACY_MOCKS = new Set([
-              'nafal',
-              'shaheer',
-              'muhammed shibil',
-              'shibil',
-              'afsal',
-              'muhammed adhil',
-              'adhil',
-              'shameem',
-              'arun',
-              'system super admin',
-            ]);
-            return parsed.filter((name: string) => !LEGACY_MOCKS.has(String(name).toLowerCase().trim()));
-          }
-        }
-      } catch (e) {
-        console.error(e);
+  const [customOwners, setCustomOwners] = useState<string[]>([]);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<string[]>('cezcon_opportunity_owners').then((parsed) => {
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const LEGACY_MOCKS = new Set([
+          'nafal',
+          'shaheer',
+          'muhammed shibil',
+          'shibil',
+          'afsal',
+          'muhammed adhil',
+          'adhil',
+          'shameem',
+          'arun',
+          'system super admin',
+        ]);
+        setCustomOwners(parsed.filter((name: string) => !LEGACY_MOCKS.has(String(name).toLowerCase().trim())));
       }
-    }
-    return [];
-  });
+    });
+  }, []);
 
   const handleQuickAddOwner = (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,12 +134,9 @@ export function CezconOpportunityModule({ initialCreate = false }: CezconOpportu
     if (!customOwners.includes(name)) {
       const updated = [...customOwners, name];
       setCustomOwners(updated);
-      try {
-        localStorage.setItem('cezcon_opportunity_owners', JSON.stringify(updated));
-        localStorage.setItem('crm_opportunity_owners', JSON.stringify(updated));
-      } catch (err) {
-        console.error(err);
-      }
+      appConfigApiService
+        .setConfig('cezcon_opportunity_owners', updated, 'opportunity_owners')
+        .catch((err) => console.error('Failed to persist opportunity owners to D1:', err));
     }
     setFormOwner(name);
     setNewOwnerName('');

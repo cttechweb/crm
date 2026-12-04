@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { PhoneCall, Calendar, Mail, MessageSquare, Plus, Search, CheckCircle2, Clock, X, Trash2 } from 'lucide-react';
 import { ManagerShell } from '@/components/layout/ManagerShell';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 interface ActivityItem {
   id: string;
@@ -37,23 +38,16 @@ export default function ManagerActivitiesPage() {
   });
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem('crm_manager_activities');
-      if (stored) {
-        setActivities(JSON.parse(stored));
-      }
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService.getConfig<ActivityItem[]>('crm_manager_activities').then((saved) => {
+      if (Array.isArray(saved)) setActivities(saved);
+    });
   }, []);
 
   const saveActivities = (list: ActivityItem[]) => {
     setActivities(list);
-    try {
-      localStorage.setItem('crm_manager_activities', JSON.stringify(list));
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService
+      .setConfig('crm_manager_activities', list, 'manager_activities')
+      .catch((e) => console.error('Failed to persist manager activities to D1:', e));
   };
 
   const showToast = (msg: string) => {

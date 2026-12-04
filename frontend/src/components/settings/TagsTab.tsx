@@ -4,17 +4,18 @@ import React, { useState, useEffect } from 'react';
 import { Tag, Plus, Settings, ChevronDown, Edit, Trash2, CheckCircle2, X } from 'lucide-react';
 import { CezconTag } from '@/types/settings';
 import { CEZCON_TAGS_DATA } from '@/data/settingsMockData';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 export function TagsTab() {
-  const [tagsList, setTagsList] = useState<CezconTag[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_settings_tags_v2');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return CEZCON_TAGS_DATA;
-  });
+  const [tagsList, setTagsList] = useState<CezconTag[]>(CEZCON_TAGS_DATA);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<CezconTag[]>('cezcon_settings_tags_v2').then((saved) => {
+      if (Array.isArray(saved) && saved.length > 0) {
+        setTagsList(saved);
+      }
+    });
+  }, []);
 
   const [tagSearch, setTagSearch] = useState('');
   const [tagRowsPerPage, setTagRowsPerPage] = useState(10);
@@ -32,9 +33,9 @@ export function TagsTab() {
 
   const saveTags = (updated: CezconTag[]) => {
     setTagsList(updated);
-    try {
-      localStorage.setItem('cezcon_settings_tags_v2', JSON.stringify(updated));
-    } catch (e) {}
+    appConfigApiService.setConfig('cezcon_settings_tags_v2', updated, 'tags').catch((e) =>
+      console.error('Failed to persist tags to D1:', e)
+    );
   };
 
   const filteredTags = tagsList.filter((t) =>

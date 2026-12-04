@@ -32,6 +32,7 @@ import {
 import { BackButton } from '@/components/ui/BackButton';
 import { cn } from '@/lib/utils';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 interface LeadSourceItem {
   id: string;
@@ -125,15 +126,18 @@ const DEFAULT_STANDARD_SOURCES: LeadSourceItem[] = [
 function LeadSourcesContent() {
   const { leads, customers, salesOpportunities, campaigns } = useEnterpriseCrm();
 
-  const [rawSources, setRawSources] = useState<LeadSourceItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_lead_sources_config_v2');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return DEFAULT_STANDARD_SOURCES;
-  });
+  const [rawSources, setRawSources] = useState<LeadSourceItem[]>(DEFAULT_STANDARD_SOURCES);
+
+  useEffect(() => {
+    appConfigApiService
+      .getConfig<LeadSourceItem[]>('cezcon_lead_sources_config_v2')
+      .then((saved) => {
+        if (Array.isArray(saved) && saved.length > 0) {
+          setRawSources(saved);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
@@ -160,9 +164,9 @@ function LeadSourcesContent() {
 
   const saveSources = (updated: LeadSourceItem[]) => {
     setRawSources(updated);
-    try {
-      localStorage.setItem('cezcon_lead_sources_config_v2', JSON.stringify(updated));
-    } catch (e) {}
+    appConfigApiService
+      .setConfig('cezcon_lead_sources_config_v2', updated, 'leads')
+      .catch((e) => console.error('[LeadSources] Failed to persist to D1:', e));
   };
 
   const showToast = (msg: string) => {

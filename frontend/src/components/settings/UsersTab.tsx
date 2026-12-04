@@ -48,6 +48,7 @@ import {
   updateUserEmailSecurely,
 } from '@/services/firebaseAuthService';
 import { userApiService, CrmRole, CrmBackendUser } from '@/services/userApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
 import { ApiError } from '@/lib/apiClient';
 import { auth } from '@/firebase/config';
 
@@ -369,18 +370,14 @@ export function UsersTab({
 
   const [editingUserId, setEditingUserId] = useState<number | string | null>(null);
 
-  // Custom Organizational Positions State
-  const [customPositions, setCustomPositions] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_custom_org_positions');
-        return saved ? JSON.parse(saved) : [];
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  });
+  // Custom Organizational Positions State (D1-backed)
+  const [customPositions, setCustomPositions] = useState<string[]>([]);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<string[]>('cezcon_custom_org_positions').then((saved) => {
+      if (Array.isArray(saved)) setCustomPositions(saved);
+    });
+  }, []);
   const [isAddingNewPosition, setIsAddingNewPosition] = useState(false);
   const [newPositionInput, setNewPositionInput] = useState('');
 
@@ -660,146 +657,8 @@ export function UsersTab({
   };
 
   const loadUnifiedUsers = () => {
-    try {
-      const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-      const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-      const deletedIdsRaw = localStorage.getItem('cezcon_crm_deleted_user_ids');
-      const deletedIdsSet = new Set<string>(deletedIdsRaw ? JSON.parse(deletedIdsRaw) : []);
-
-      let cezconList: CezconUserItem[] = storedUsersRaw ? JSON.parse(storedUsersRaw) : [];
-      let adminList: any[] = storedAdminsRaw ? JSON.parse(storedAdminsRaw) : [];
-
-      const userMap = new Map<string | number, CezconUserItem>();
-
-      const LEGACY_MOCK_IDS = new Set([
-        'emp_shaheer_001',
-        'emp_adhil_001',
-        'emp_shameem_001',
-        'emp_arun_001',
-        'emp_faisal_001',
-        'usr_shibil_001',
-        'usr_rashid_001',
-        'usr_afsal_001',
-        'usr_shemin_001',
-      ]);
-
-      if (storedUsersRaw !== null) {
-        // Data already initialized in localStorage - respect the stored list and deletions strictly
-        cezconList.forEach((u) => {
-          if (u && u.id) {
-            const uid = String(u.id).toLowerCase();
-            const uemail = (u.email || '').toLowerCase();
-            const uuser = (u.username || '').toLowerCase();
-            if (!LEGACY_MOCK_IDS.has(String(u.id)) && !deletedIdsSet.has(uid) && !deletedIdsSet.has(uemail) && !deletedIdsSet.has(uuser)) {
-              userMap.set(u.id, u);
-            }
-          }
-        });
-
-        // Merge any new Admins created in Super Admin if not deleted
-        adminList.forEach((a) => {
-          if (a && a.id) {
-            const aid = String(a.id).toLowerCase();
-            const aemail = (a.email || '').toLowerCase();
-            if (!deletedIdsSet.has(aid) && !deletedIdsSet.has(aemail)) {
-              const alreadyExists = Array.from(userMap.values()).some(
-                (u) =>
-                  String(u.id) === String(a.id) ||
-                  (u.email && a.email && u.email.toLowerCase() === a.email.toLowerCase())
-              );
-              if (!alreadyExists) {
-                userMap.set(a.id, {
-                  id: a.id || `adm_${Date.now()}`,
-                  name: a.name,
-                  email: a.email,
-                  username: a.username ? (a.username.includes('@') ? a.username : `${a.username}@cooltechuae.com`) : `${a.name.toLowerCase().replace(/\s+/g, '.')}@cooltechuae.com`,
-                  profileType: 'Admin',
-                  designation: a.designation || 'Admin',
-                  department: a.department || 'Administration',
-                  phone: a.phone || '+971 55 485 3829',
-                  status: a.status || 'Active',
-                  isAdmin: true,
-                  role: 'Admin',
-                  loginPermission: 'Web & Mobile',
-                  avatarImage: a.avatar,
-                });
-              }
-            }
-          }
-        });
-
-        // Merge authoritative core database staff profiles if missing and not deleted
-        CORE_DATABASE_STAFF.forEach((coreUser) => {
-          const coreId = String(coreUser.id).toLowerCase();
-          const coreEmail = (coreUser.email || '').toLowerCase();
-          if (!deletedIdsSet.has(coreId) && !deletedIdsSet.has(coreEmail)) {
-            const alreadyExists = Array.from(userMap.values()).some(
-              (u) =>
-                String(u.id).toLowerCase() === coreId ||
-                (u.email && u.email.toLowerCase() === coreEmail)
-            );
-            if (!alreadyExists) {
-              userMap.set(coreUser.id, coreUser);
-            }
-          }
-        });
-
-        const currentUsers = Array.from(userMap.values());
-        setCezconUsersList(currentUsers);
-        try {
-          localStorage.setItem('cezcon_crm_users_list', JSON.stringify(currentUsers));
-        } catch {}
-        return;
-      }
-
-      // Initial clean seed ONLY if cezcon_crm_users_list was never initialized
-      CORE_DATABASE_STAFF.forEach((coreUser) => {
-        userMap.set(coreUser.id, coreUser);
-      });
-      cezconList.forEach((u) => {
-        if (u && u.id && !LEGACY_MOCK_IDS.has(String(u.id))) {
-          userMap.set(u.id, u);
-        }
-      });
-
-      adminList.forEach((a) => {
-        if (a && a.id) {
-          const alreadyExists = Array.from(userMap.values()).some(
-            (u) =>
-              String(u.id) === String(a.id) ||
-              (u.email && a.email && u.email.toLowerCase() === a.email.toLowerCase())
-          );
-          if (!alreadyExists) {
-            userMap.set(a.id, {
-              id: a.id || `adm_${Date.now()}`,
-              name: a.name,
-              email: a.email,
-              username: a.username ? (a.username.includes('@') ? a.username : `${a.username}@cooltechuae.com`) : `${a.name.toLowerCase().replace(/\s+/g, '.')}@cooltechuae.com`,
-              profileType: 'Admin',
-              designation: a.designation || 'Admin',
-              department: a.department || 'Administration',
-              phone: a.phone || '+971 55 485 3829',
-              status: a.status || 'Active',
-              isAdmin: true,
-              role: 'Admin',
-              loginPermission: 'Web & Mobile',
-              avatarImage: a.avatar,
-            });
-          }
-        }
-      });
-
-      const mergedUsers = Array.from(userMap.values());
-      setCezconUsersList(mergedUsers);
-
-      try {
-        localStorage.setItem('cezcon_crm_users_list', JSON.stringify(mergedUsers));
-      } catch (err) {
-        console.error('Error saving merged users:', err);
-      }
-    } catch (e) {
-      console.error('Error loading unified users:', e);
-    }
+    // All user data comes strictly from Cloudflare D1 via fetchAndMergeServerUsers
+    fetchAndMergeServerUsers(false);
   };
 
   /**
@@ -888,56 +747,25 @@ export function UsersTab({
 
       if (response && response.success && Array.isArray(response.users)) {
         const serverUsers = response.users;
-
-        // Current local items from localStorage or in-memory state
-        let localUsers: CezconUserItem[] = [];
-        try {
-          const raw = localStorage.getItem('cezcon_crm_users_list');
-          if (raw) localUsers = JSON.parse(raw);
-        } catch {}
-        if (!Array.isArray(localUsers) || localUsers.length === 0) {
-          localUsers = cezconUsersList;
-        }
-
-        const deletedIdsRaw = localStorage.getItem('cezcon_crm_deleted_user_ids');
-        const deletedIdsSet = new Set<string>(deletedIdsRaw ? JSON.parse(deletedIdsRaw) : []);
-
-        // Map keyed by unique identifier
         const userMap = new Map<string, CezconUserItem>();
-        localUsers.forEach((u) => {
-          if (u && u.id) {
-            userMap.set(String(u.id), u);
-          }
+        cezconUsersList.forEach((u) => {
+          if (u && u.id) userMap.set(String(u.id), u);
         });
 
-        // Map email to local ID for correlation
         const emailToIdMap = new Map<string, string>();
         userMap.forEach((u, id) => {
-          if (u.email) {
-            emailToIdMap.set(u.email.toLowerCase().trim(), id);
-          }
+          if (u.email) emailToIdMap.set(u.email.toLowerCase().trim(), id);
         });
 
-        // Authoritative D1 Staff Directory: serverUsers is the single source of truth (never mixing unconfirmed mock accounts)
-        const finalMergedList = serverUsers
-          .filter((su) => {
-            const suId = String(su.id).toLowerCase();
-            const suEmail = (su.email || '').toLowerCase();
-            return !deletedIdsSet.has(suId) && !deletedIdsSet.has(suEmail);
-          })
-          .map((su) => {
-            const suEmail = (su.email || '').toLowerCase().trim();
-            const existingId = userMap.has(su.id) ? su.id : (suEmail ? emailToIdMap.get(suEmail) : undefined);
-            const existingLocal = existingId ? userMap.get(existingId) : undefined;
-            return mapBackendUserToCezconItem(su, existingLocal);
-          });
+        // Authoritative D1 Staff Directory: serverUsers is the single source of truth
+        const finalMergedList = serverUsers.map((su) => {
+          const suEmail = (su.email || '').toLowerCase().trim();
+          const existingId = userMap.has(su.id) ? su.id : (suEmail ? emailToIdMap.get(suEmail) : undefined);
+          const existingLocal = existingId ? userMap.get(existingId) : undefined;
+          return mapBackendUserToCezconItem(su, existingLocal);
+        });
 
         setCezconUsersList(finalMergedList);
-        try {
-          localStorage.setItem('cezcon_crm_users_list', JSON.stringify(finalMergedList));
-        } catch (err) {
-          console.error('[UsersTab] Error updating localStorage with server users:', err);
-        }
       } else {
         if (!isSilentBackground) {
           throw new Error('API returned an invalid or unsuccessful response');
@@ -959,11 +787,9 @@ export function UsersTab({
   };
 
   useEffect(() => {
-    loadUnifiedUsers();
-    fetchAndMergeServerUsers(true);
+    fetchAndMergeServerUsers(false);
 
     const handleLocalUpdate = () => {
-      loadUnifiedUsers();
       fetchAndMergeServerUsers(true);
     };
 
@@ -992,7 +818,6 @@ export function UsersTab({
     window.addEventListener('focus', handleFocus);
     window.addEventListener('crm_users_updated', handleLocalUpdate);
     window.addEventListener('crm_admins_updated', handleLocalUpdate);
-    window.addEventListener('storage', handleLocalUpdate);
 
     return () => {
       clearInterval(pollInterval);
@@ -1002,19 +827,15 @@ export function UsersTab({
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('crm_users_updated', handleLocalUpdate);
       window.removeEventListener('crm_admins_updated', handleLocalUpdate);
-      window.removeEventListener('storage', handleLocalUpdate);
     };
   }, [isEmployeeSession]);
 
   useEffect(() => {
-    const loadProfiles = () => {
+    const loadProfiles = async () => {
       try {
-        const saved = localStorage.getItem('cezcon_crm_profiles_list');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setProfilesList(parsed);
-          }
+        const saved = await appConfigApiService.getConfig<CezconProfileItem[]>('cezcon_crm_profiles_list');
+        if (Array.isArray(saved) && saved.length > 0) {
+          setProfilesList(saved);
         }
       } catch (err) {
         console.error(err);
@@ -1023,10 +844,8 @@ export function UsersTab({
 
     loadProfiles();
     window.addEventListener('crm_profiles_updated', loadProfiles);
-    window.addEventListener('storage', loadProfiles);
     return () => {
       window.removeEventListener('crm_profiles_updated', loadProfiles);
-      window.removeEventListener('storage', loadProfiles);
     };
   }, []);
 
@@ -1683,14 +1502,7 @@ export function UsersTab({
         setIsSavingUserToDb(false);
       }
 
-      let currentList: CezconUserItem[] = [];
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) currentList = JSON.parse(raw);
-      } catch (e) {}
-      if (!Array.isArray(currentList) || currentList.length === 0) {
-        currentList = cezconUsersList;
-      }
+      const currentList: CezconUserItem[] = cezconUsersList;
 
       const isSuperAdmin = isEditingExistingSuperAdmin || isSuperAdminAttempt;
       const updated = currentList.map((u) => {
@@ -1737,8 +1549,6 @@ export function UsersTab({
 
       setCezconUsersList(updated);
       try {
-        localStorage.setItem('cezcon_crm_users_list', JSON.stringify(updated));
-
         // Immediately synchronize active session if this was the logged-in user
         const isSelf = Boolean(
           loggedInUser &&
@@ -1860,14 +1670,7 @@ export function UsersTab({
         isWorker: isEmployee,
       };
 
-      let currentUsers: CezconUserItem[] = [];
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) currentUsers = JSON.parse(raw);
-      } catch (e) {}
-      if (!Array.isArray(currentUsers) || currentUsers.length === 0) {
-        currentUsers = cezconUsersList;
-      }
+      const currentUsers: CezconUserItem[] = cezconUsersList;
       const updated = [
         newUser,
         ...currentUsers.filter(
@@ -1875,48 +1678,9 @@ export function UsersTab({
         ),
       ];
       setCezconUsersList(updated);
-      try {
-        localStorage.setItem('cezcon_crm_users_list', JSON.stringify(updated));
-        window.dispatchEvent(new Event('crm_users_updated'));
-        window.dispatchEvent(new Event('crm_team_updated'));
-        window.dispatchEvent(new Event('crm_data_updated'));
-        window.dispatchEvent(new Event('storage'));
-      } catch (err) {
-        console.error(err);
-      }
-
-      // Sync Admin accounts with Super Admin's crm_admin_accounts_list
-      if (isAdminUser || profileName === 'Admin' || userFormData.position === 'COO') {
-        try {
-          const rawAdmins = localStorage.getItem('crm_admin_accounts_list');
-          const adminList: any[] = rawAdmins ? JSON.parse(rawAdmins) : [];
-          const exists = adminList.some(
-            (a) => (a.email && a.email.toLowerCase() === userEmail.toLowerCase()) || a.id === String(newUser.id)
-          );
-          if (!exists) {
-            adminList.push({
-              id: String(newUser.id),
-              name: newUser.name,
-              email: newUser.email,
-              username: newUser.username,
-              phone: newUser.phone,
-              role: 'Admin',
-              organizationId: 'org_cool_tech_001',
-              organizationName: 'Cool Technologies LLC',
-              status: 'Active',
-              avatar: newUser.avatarImage,
-              designation: newUser.designation || 'Business Admin',
-              department: newUser.department || 'Administration',
-              createdAt: new Date().toISOString().split('T')[0],
-              updatedAt: new Date().toISOString().split('T')[0],
-            });
-            localStorage.setItem('crm_admin_accounts_list', JSON.stringify(adminList));
-            window.dispatchEvent(new Event('crm_admins_updated'));
-          }
-        } catch (err) {
-          console.error('Error syncing admin account:', err);
-        }
-      }
+      window.dispatchEvent(new Event('crm_users_updated'));
+      window.dispatchEvent(new Event('crm_team_updated'));
+      window.dispatchEvent(new Event('crm_data_updated'));
 
       addUser({
         name: userFormData.name.trim(),
@@ -1928,28 +1692,28 @@ export function UsersTab({
       });
     }
 
-    // Auto-sync profile to profiles list if not already existing
+    // Auto-sync profile to profiles list in D1 if not already existing
     if (profileName && profileName !== 'Select Profile') {
-      try {
-        const storedProfiles = localStorage.getItem('cezcon_crm_profiles_list');
-        const profList: CezconProfileItem[] = storedProfiles ? JSON.parse(storedProfiles) : [];
-        if (!profList.some((p) => p.name.toLowerCase() === profileName.toLowerCase())) {
-          const newProf: CezconProfileItem = {
-            id: Date.now() + 1,
-            name: profileName,
-            date: new Date().toLocaleDateString('en-GB').replace(/\//g, '-'),
-            sales: true,
-            project: true,
-            description: `Role profile for ${profileName}`,
-            superAdminOnly: false,
-          };
-          const updatedProfs = [...profList, newProf];
-          localStorage.setItem('cezcon_crm_profiles_list', JSON.stringify(updatedProfs));
-          window.dispatchEvent(new Event('crm_profiles_updated'));
-        }
-      } catch (err) {
-        console.error(err);
-      }
+      appConfigApiService
+        .getConfig<CezconProfileItem[]>('cezcon_crm_profiles_list')
+        .then((profList) => {
+          const existing = Array.isArray(profList) ? profList : [];
+          if (!existing.some((p) => p.name.toLowerCase() === profileName.toLowerCase())) {
+            const newProf: CezconProfileItem = {
+              id: Date.now() + 1,
+              name: profileName,
+              date: new Date().toLocaleDateString('en-GB').replace(/\//g, '-'),
+              sales: true,
+              project: true,
+              description: `Role profile for ${profileName}`,
+              superAdminOnly: false,
+            };
+            return appConfigApiService
+              .setConfig('cezcon_crm_profiles_list', [...existing, newProf], 'profiles')
+              .then(() => window.dispatchEvent(new Event('crm_profiles_updated')));
+          }
+        })
+        .catch((err) => console.error('Failed to sync profile to D1:', err));
     }
 
     const wasPasswordUpdated = Boolean(editingUserId && userFormData.password.trim());
@@ -1981,12 +1745,7 @@ export function UsersTab({
     );
 
     setCezconUsersList(updated);
-    try {
-      localStorage.setItem('cezcon_crm_users_list', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_users_updated'));
-    } catch (err) {
-      console.error(err);
-    }
+    window.dispatchEvent(new Event('crm_users_updated'));
 
     setAssignWorkerUser(null);
     setSaveSuccess(true);
@@ -2031,19 +1790,7 @@ export function UsersTab({
       }
     }
 
-    // 1. Update deleted registry in localStorage
-    try {
-      const deletedIdsRaw = localStorage.getItem('cezcon_crm_deleted_user_ids');
-      const deletedList: string[] = deletedIdsRaw ? JSON.parse(deletedIdsRaw) : [];
-      if (targetId && !deletedList.includes(targetId)) deletedList.push(targetId);
-      if (targetEmail && !deletedList.includes(targetEmail)) deletedList.push(targetEmail);
-      if (targetUsername && !deletedList.includes(targetUsername)) deletedList.push(targetUsername);
-      localStorage.setItem('cezcon_crm_deleted_user_ids', JSON.stringify(deletedList));
-    } catch (e) {
-      console.error('Error saving deleted user registry:', e);
-    }
-
-    // 2. Remove from cezconUsersList
+    // Remove from local state (D1 deletion already succeeded)
     const updated = cezconUsersList.filter(
       (u) =>
         String(u.id).toLowerCase() !== targetId &&
@@ -2051,31 +1798,9 @@ export function UsersTab({
         (u.username ? u.username.toLowerCase() !== targetUsername : true)
     );
     setCezconUsersList(updated);
-
-    try {
-      localStorage.setItem('cezcon_crm_users_list', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_users_updated'));
-      window.dispatchEvent(new Event('crm_team_updated'));
-      window.dispatchEvent(new Event('crm_data_updated'));
-      window.dispatchEvent(new Event('storage'));
-
-      // Also remove from crm_admin_accounts_list if it was an admin
-      if (userToDelete.profileType === 'Admin' || userToDelete.isAdmin) {
-        const rawAdmins = localStorage.getItem('crm_admin_accounts_list');
-        if (rawAdmins) {
-          const adminList: any[] = JSON.parse(rawAdmins);
-          const filtered = adminList.filter(
-            (a) =>
-              String(a.id).toLowerCase() !== targetId &&
-              (a.email ? a.email.toLowerCase() !== targetEmail : true)
-          );
-          localStorage.setItem('crm_admin_accounts_list', JSON.stringify(filtered));
-          window.dispatchEvent(new Event('crm_admins_updated'));
-        }
-      }
-    } catch (err) {
-      console.error(err);
-    }
+    window.dispatchEvent(new Event('crm_users_updated'));
+    window.dispatchEvent(new Event('crm_team_updated'));
+    window.dispatchEvent(new Event('crm_data_updated'));
     setUserToDelete(null);
     setIsDeleteUserModalOpen(false);
     fetchAndMergeServerUsers();
@@ -2455,11 +2180,9 @@ export function UsersTab({
                                 if (!customPositions.includes(val) && !ALL_ORGANIZATIONAL_POSITIONS.includes(val)) {
                                   const updated = [...customPositions, val];
                                   setCustomPositions(updated);
-                                  try {
-                                    localStorage.setItem('cezcon_custom_org_positions', JSON.stringify(updated));
-                                  } catch (err) {
-                                    console.error(err);
-                                  }
+                                  appConfigApiService
+                                    .setConfig('cezcon_custom_org_positions', updated, 'org_positions')
+                                    .catch((err) => console.error(err));
                                 }
                                 setUserFormData((prev) => ({
                                   ...prev,
@@ -2480,11 +2203,9 @@ export function UsersTab({
                               if (!customPositions.includes(val) && !ALL_ORGANIZATIONAL_POSITIONS.includes(val)) {
                                 const updated = [...customPositions, val];
                                 setCustomPositions(updated);
-                                try {
-                                  localStorage.setItem('cezcon_custom_org_positions', JSON.stringify(updated));
-                                } catch (err) {
-                                  console.error(err);
-                                }
+                                appConfigApiService
+                                  .setConfig('cezcon_custom_org_positions', updated, 'org_positions')
+                                  .catch((err) => console.error(err));
                               }
                               setUserFormData((prev) => ({
                                 ...prev,
@@ -4073,7 +3794,6 @@ export function UsersTab({
                                           : item
                                       );
                                       setCezconUsersList(updated);
-                                      localStorage.setItem('cezcon_crm_users_list', JSON.stringify(updated));
                                       window.dispatchEvent(new Event('crm_users_updated'));
                                       setSaveSuccess(true);
                                       setTimeout(() => setSaveSuccess(false), 3000);

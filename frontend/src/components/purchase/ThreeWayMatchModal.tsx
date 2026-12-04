@@ -16,7 +16,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { CrmSupplierInvoice, CrmThreeWayMatchResult, CrmMatchItemVariance } from '@/types/enterprise-crm';
-import { supplierInvoiceApiService } from '@/services/procurementApiService';
+import { supplierInvoiceApiService, purchaseOrderApiService } from '@/services/procurementApiService';
 import { authMockService } from '@/services/authMockService';
 import { cn } from '@/lib/utils';
 
@@ -84,418 +84,11 @@ export function ThreeWayMatchModal({
       let loadedMatch: any = null;
       let loadedLogs: any[] = [];
 
-      try {
-        const res = await supplierInvoiceApiService.getInvoice(invoiceId);
-        if (res.success && res.invoice) {
-          loadedInvoice = res.invoice;
-          loadedMatch = res.matchDetails || (typeof res.invoice.matchDetails === 'object' ? res.invoice.matchDetails : null);
-          loadedLogs = res.auditLogs || [];
-        }
-      } catch (apiErr) {
-        // Fallback to local storage
-      }
-
-      if (!loadedInvoice && typeof window !== 'undefined') {
-        const localInvoicesRaw = localStorage.getItem('crm_purchase_invoices_list');
-        if (localInvoicesRaw) {
-          try {
-            const parsed = JSON.parse(localInvoicesRaw);
-            if (Array.isArray(parsed)) {
-              const match = parsed.find(
-                (i: any) => i.id === invoiceId || i.invoiceNumber === invoiceId || i.pisn === invoiceId
-              );
-              if (match) {
-                // Look up matching PO from crm_purchase_orders to get exact item details if needed
-                let poItems: any[] = [];
-                let linkedPoTotal = Number(match.totalAmount || match.total_amount || 0);
-                let linkedPoSubtotal = Number(match.amount || match.subtotal || 0);
-                let linkedPoNumber = match.poNumber || match.purchase_order_no || '';
-                let foundPo: any = null;
-
-                const invSupplier = (match.supplier || match.supplier_name || '').trim().toLowerCase();
-
-                if (typeof window !== 'undefined') {
-                  try {
-                    const localPosRaw = localStorage.getItem('crm_purchase_orders');
-                    if (localPosRaw) {
-                      const parsedPos = JSON.parse(localPosRaw);
-                      if (Array.isArray(parsedPos)) {
-                        // 1. Try matching PO Number or PO ID WITH strict supplier scoping
-                        if (linkedPoNumber) {
-                          foundPo = parsedPos.find(
-                            (p: any) => {
-                              const poSup = (p.supplier || p.supplier_name || '').trim().toLowerCase();
-                              const isSupMatch = !invSupplier || !poSup || poSup === invSupplier || invSupplier.includes(poSup) || poSup.includes(invSupplier);
-                              const isNumMatch =
-                                p.poNumber === linkedPoNumber ||
-                                p.id === linkedPoNumber ||
-                                (p.poNumber && p.poNumber.toLowerCase().includes(linkedPoNumber.toLowerCase())) ||
-                                (typeof linkedPoNumber === 'string' && linkedPoNumber.toLowerCase().includes((p.poNumber || '').toLowerCase()));
-                              return isNumMatch && isSupMatch;
-                            }
-                          );
-                        }
-                        // 2. Try matching by supplier if not matched by number
-                        if (!foundPo && invSupplier) {
-                          foundPo = parsedPos.find((p: any) => {
-                            const poSup = (p.supplier || p.supplier_name || '').trim().toLowerCase();
-                            return poSup && (poSup === invSupplier || invSupplier.includes(poSup) || poSup.includes(invSupplier));
-                          });
-                        }
-
-                        if (foundPo) {
-                          if (!linkedPoNumber && foundPo.poNumber) {
-                            linkedPoNumber = foundPo.poNumber;
-                          }
-                          if (!linkedPoTotal && foundPo.totalAmount) {
-                            linkedPoTotal = Number(foundPo.totalAmount);
-                          }
-                          if (!linkedPoSubtotal && foundPo.amount) {
-                            linkedPoSubtotal = Number(foundPo.amount);
-                          }
-                          if (Array.isArray(foundPo.items) && foundPo.items.length > 0) {
-                            poItems = foundPo.items;
-                          }
-                        }
-                      }
-                    }
-                  } catch {}
-                }
-
-                // Resolve linked Sales Order & Client dynamically
-                let resolvedRef = '';
-                if (foundPo) {
-                  if (foundPo.projectNumber && foundPo.projectName) {
-                    resolvedRef = `${foundPo.projectNumber} (${foundPo.projectName})`;
-                  } else if (foundPo.projectNumber) {
-                    resolvedRef = foundPo.projectNumber;
-                  } else if (foundPo.opportunityOrder && foundPo.opportunityOrder !== 'Select Opportunity/Order') {
-                    resolvedRef = foundPo.opportunityOrder;
-                  } else if (foundPo.order) {
-                    resolvedRef = foundPo.order;
-                  }
-                }
-
-                // 1. Look up target MSRF from crm_msrf_list
-                let targetMsrf: any = null;
-                try {
-                  const rawMsrfs = typeof window !== 'undefined' ? localStorage.getItem('crm_msrf_list') : null;
-                  if (rawMsrfs) {
-                    const msrfList = JSON.parse(rawMsrfs);
-                    if (Array.isArray(msrfList)) {
-                      targetMsrf = msrfList.find(
-                        (m: any) =>
-                          (resolvedRef && (resolvedRef.includes(m.msrfNumber) || resolvedRef.includes(m.id))) ||
-                          (foundPo?.msrfId && (m.id === foundPo.msrfId || m.msrfNumber === foundPo.msrfId)) ||
-                          (foundPo?.msrfNumber && (m.msrfNumber === foundPo.msrfNumber || m.id === foundPo.msrfNumber)) ||
-                          (foundPo?.description && foundPo.description.includes(m.msrfNumber)) ||
-                          (foundPo?.opportunityOrder && foundPo.opportunityOrder.includes(m.msrfNumber)) ||
-                          (match?.order && match.order.includes(m.msrfNumber)) ||
-                          (foundPo?.salesOrderId && (m.salesOrderId === foundPo.salesOrderId || m.salesOrderNumber === foundPo.salesOrderId)) ||
-                          (match?.salesOrderId && (m.salesOrderId === match.salesOrderId || m.salesOrderNumber === match.salesOrderId)) ||
-                          (m.salesOrderNumber && (resolvedRef.includes(m.salesOrderNumber) || (foundPo?.description && foundPo.description.includes(m.salesOrderNumber))))
-                      );
-                      if (targetMsrf) {
-                        const soNum = targetMsrf.salesOrderNumber || targetMsrf.orderNumber || '';
-                        const client = targetMsrf.clientName || targetMsrf.customerName || targetMsrf.projectName || '';
-                        if (soNum && client) {
-                          resolvedRef = `${soNum} (${client})`;
-                        } else if (soNum) {
-                          resolvedRef = soNum;
-                        } else if (client) {
-                          resolvedRef = `${targetMsrf.msrfNumber} (${client})`;
-                        }
-                      }
-                    }
-                  }
-                } catch {}
-
-                if (!resolvedRef && match?.order && match.order !== 'Select Order') {
-                  resolvedRef = match.order;
-                }
-                setLinkedOrderRef(resolvedRef);
-
-                // 2. Look up linked Sales Order from crm_sales_orders
-                let foundSalesOrder: any = null;
-                try {
-                  const rawSos = typeof window !== 'undefined' ? localStorage.getItem('crm_sales_orders') : null;
-                  if (rawSos) {
-                    const soList = JSON.parse(rawSos);
-                    if (Array.isArray(soList)) {
-                      const soNum = targetMsrf?.salesOrderNumber || targetMsrf?.orderNumber || foundPo?.salesOrderId || match?.order;
-                      foundSalesOrder = soList.find(
-                        (so: any) =>
-                          (soNum && (so.orderNumber === soNum || so.id === soNum || (typeof soNum === 'string' && soNum.includes(so.orderNumber)))) ||
-                          (resolvedRef && so.orderNumber && resolvedRef.includes(so.orderNumber)) ||
-                          (foundPo?.description && so.orderNumber && foundPo.description.includes(so.orderNumber))
-                      );
-                    }
-                  }
-                } catch {}
-
-                // 3. Look up product from Products Master Catalog
-                let catalogProduct: any = null;
-                try {
-                  const rawMaster = typeof window !== 'undefined'
-                    ? (localStorage.getItem('cezcon_products_master_live') || localStorage.getItem('crm_products_master'))
-                    : null;
-                  if (rawMaster && invSupplier) {
-                    const masterList = JSON.parse(rawMaster);
-                    if (Array.isArray(masterList)) {
-                      catalogProduct = masterList.find((p: any) => {
-                        const pSup = (p.preferredSupplier || p.supplier || '').trim().toLowerCase();
-                        return pSup && (pSup === invSupplier || invSupplier.includes(pSup) || pSup.includes(invSupplier));
-                      });
-                    }
-                  }
-                } catch {}
-
-                let recentInventoryItem: any = null;
-                try {
-                  const rawInv = typeof window !== 'undefined' ? (localStorage.getItem('crm_inventory') || localStorage.getItem('cooltech_products')) : null;
-                  if (rawInv) {
-                    const invList = JSON.parse(rawInv);
-                    if (Array.isArray(invList) && invList.length > 0) {
-                      recentInventoryItem = invList.find((x: any) => (x.name && !x.name.includes('1.5-Ton')) || (x.code && !x.code.includes('CQ4N-XMI60S'))) || invList[0];
-                    }
-                  }
-                } catch {}
-
-                // 4. Check crm_stock_in_list for physical goods intake
-                let stockInItems: any[] = [];
-                let foundStockIn: any = null;
-                let liveStockIns: any[] = [];
-                if (typeof window !== 'undefined') {
-                  try {
-                    const localStockInRaw = localStorage.getItem('crm_stock_in_list');
-                    if (localStockInRaw) {
-                      const parsedStockIns = JSON.parse(localStockInRaw);
-                      if (Array.isArray(parsedStockIns)) {
-                        liveStockIns = parsedStockIns.filter((si: any) => si.stockInNo !== 'STK-993' && si.id !== 'si_923');
-                        // STRICT SUPPLIER ISOLATION: A GRN can ONLY match if it strictly belongs to the same supplier!
-                        foundStockIn = liveStockIns.find(
-                          (si: any) => {
-                            const siSup = (si.supplier || si.source || si.supplierName || '').trim().toLowerCase();
-                            const isSupMatch = Boolean(
-                              invSupplier &&
-                              siSup &&
-                              siSup !== 'none' &&
-                              (siSup === invSupplier || invSupplier.includes(siSup) || siSup.includes(invSupplier))
-                            );
-                            if (!isSupMatch) return false;
-
-                            return (
-                              (linkedPoNumber && (
-                                si.lpoNumber === linkedPoNumber ||
-                                (typeof si.lpoNumber === 'string' && si.lpoNumber.includes(linkedPoNumber)) ||
-                                (typeof linkedPoNumber === 'string' && linkedPoNumber.includes(si.lpoNumber)) ||
-                                si.poNumber === linkedPoNumber ||
-                                (typeof si.poNumber === 'string' && si.poNumber.includes(linkedPoNumber))
-                              )) ||
-                              (si.order && linkedPoNumber && (
-                                si.order === linkedPoNumber ||
-                                (typeof si.order === 'string' && si.order.includes(linkedPoNumber)) ||
-                                (typeof linkedPoNumber === 'string' && linkedPoNumber.includes(si.order))
-                              )) ||
-                              (match.deliveryNote && (si.deliveryNote === match.deliveryNote || si.stockInNo === match.deliveryNote)) ||
-                              (si.purchaseInvoiceNumber && match.invoiceNumber && si.purchaseInvoiceNumber === match.invoiceNumber) ||
-                              (targetMsrf && (si.msrfNumber === targetMsrf.msrfNumber || si.msrfId === targetMsrf.id))
-                            );
-                          }
-                        );
-
-                        // If not found by PO number, match by supplier from live stock entries
-                        if (!foundStockIn && invSupplier) {
-                          foundStockIn = liveStockIns.find(
-                            (si: any) => {
-                              const siSup = (si.supplier || si.source || si.supplierName || '').trim().toLowerCase();
-                              return siSup && siSup !== 'none' && (siSup === invSupplier || invSupplier.includes(siSup) || siSup.includes(invSupplier));
-                            }
-                          );
-                        }
-
-                        if (foundStockIn && Array.isArray(foundStockIn.items) && foundStockIn.items.length > 0) {
-                          stockInItems = foundStockIn.items;
-                        }
-                      }
-                    }
-                  } catch {}
-                }
-
-                // Determine dynamic real product description and SKU (Invoice's own items take top priority)
-                const invoiceFirstItem =
-                  Array.isArray(match.items) &&
-                  match.items.length > 0 &&
-                  !String(match.items[0]?.item || match.items[0]?.description || '').toUpperCase().includes('PHILIPS')
-                    ? match.items[0]
-                    : null;
-
-                const realItemDesc =
-                  invoiceFirstItem?.item ||
-                  invoiceFirstItem?.description ||
-                  invoiceFirstItem?.name ||
-                  (foundPo && foundPo.items?.[0]?.item) ||
-                  (foundPo && foundPo.items?.[0]?.description) ||
-                  (foundStockIn && foundStockIn.items?.[0]?.name) ||
-                  (foundStockIn && foundStockIn.items?.[0]?.item) ||
-                  catalogProduct?.name ||
-                  catalogProduct?.item ||
-                  targetMsrf?.items?.[0]?.description ||
-                  targetMsrf?.items?.[0]?.item ||
-                  foundSalesOrder?.items?.[0]?.item ||
-                  recentInventoryItem?.name ||
-                  match.productName ||
-                  match.description ||
-                  (invSupplier.includes('futtaim') ? 'Carrier 4.0 Ton Ducted Split AC' : 'Air Conditioning Equipment');
-
-                const realItemCode =
-                  invoiceFirstItem?.code ||
-                  invoiceFirstItem?.itemCode ||
-                  invoiceFirstItem?.sku ||
-                  (foundPo && (foundPo.items?.[0]?.code || foundPo.items?.[0]?.sku)) ||
-                  (foundStockIn && (foundStockIn.items?.[0]?.code || foundStockIn.items?.[0]?.sku)) ||
-                  catalogProduct?.code ||
-                  catalogProduct?.sku ||
-                  targetMsrf?.items?.[0]?.itemCode ||
-                  foundSalesOrder?.items?.[0]?.code ||
-                  recentInventoryItem?.code ||
-                  (invSupplier.includes('futtaim') ? 'CARR-40-DUCT' : 'PROD-01');
-
-                const cleanProductName = (name: string, fallbackDesc?: string): string => {
-                  if (!name || name.toLowerCase().includes('requisition msrf') || name.toLowerCase().includes('material request')) {
-                    if (name && name.includes('•')) {
-                      const part = name.split('•').pop()?.trim();
-                      if (part && !part.toLowerCase().includes('material request') && !part.toLowerCase().includes('order')) return part;
-                    }
-                    if (name && name.includes(' - ')) {
-                      const parts = name.split(' - ');
-                      const candidate = parts[parts.length - 1]?.trim();
-                      if (candidate && !candidate.toLowerCase().includes('material request') && !candidate.toLowerCase().includes('order')) return candidate;
-                    }
-                    if (fallbackDesc && !fallbackDesc.toLowerCase().includes('requisition msrf') && !fallbackDesc.toLowerCase().includes('material request')) {
-                      return fallbackDesc;
-                    }
-                    return realItemDesc;
-                  }
-                  return name;
-                };
-
-                const fallbackItemDesc = cleanProductName(realItemDesc);
-                const fallbackItemCode = realItemCode;
-
-                // Priority: Real Invoice items > PO items > Strictly Matched GRN items > Catalog Product
-                const hasRealInvoiceItems =
-                  Array.isArray(match.items) &&
-                  match.items.length > 0 &&
-                  match.items.some((it: any) => {
-                    const nm = String(it.item || it.description || it.name || '').toUpperCase();
-                    return nm && !nm.includes('PHILIPS') && !nm.includes('AC3737');
-                  });
-
-                const sourceItems =
-                  hasRealInvoiceItems
-                    ? match.items.filter((it: any) => !String(it.item || it.description || '').toUpperCase().includes('PHILIPS'))
-                    : (foundPo && poItems.length > 0)
-                    ? poItems
-                    : (foundStockIn && stockInItems.length > 0)
-                    ? stockInItems
-                    : catalogProduct
-                    ? [
-                        {
-                          item: catalogProduct.name,
-                          description: catalogProduct.name,
-                          code: catalogProduct.code,
-                          qty: match.amount && catalogProduct.sellingPrice ? Math.max(1, Math.round(Number(match.amount) / Number(catalogProduct.sellingPrice))) : (catalogProduct.stock || 1),
-                          rate: catalogProduct.sellingPrice || catalogProduct.purchaseRate || (match.amount || 5500),
-                        },
-                      ]
-                    : Array.isArray(targetMsrf?.items) && targetMsrf.items.length > 0
-                    ? targetMsrf.items
-                    : Array.isArray(foundSalesOrder?.items) && foundSalesOrder.items.length > 0
-                    ? foundSalesOrder.items
-                    : [
-                        {
-                          item: fallbackItemDesc,
-                          description: fallbackItemDesc,
-                          code: fallbackItemCode,
-                          qty: 1,
-                          rate: match.amount || linkedPoSubtotal || 420,
-                        },
-                      ];
-
-                const dynamicSubtotal = Number(match.amount || match.subtotal || linkedPoSubtotal || 420);
-                const dynamicTax = Number(match.vatAmount || match.tax_amount || (dynamicSubtotal * 0.05) || 21);
-                const dynamicTotal = Number(match.totalAmount || match.total_amount || linkedPoTotal || (dynamicSubtotal + dynamicTax) || 441);
-
-                const mappedItems = sourceItems.map((it: any) => {
-                  const itQty = Number(it.qty ?? it.requestedQty ?? it.invoiced_qty ?? 1);
-                  const itRate = Number(it.purchaseRate ?? it.rate ?? it.unitPrice ?? it.estRate ?? it.amount ?? (itQty > 0 ? dynamicSubtotal / itQty : 420));
-                  const itDesc = cleanProductName(it.item || it.name || it.productName || it.description);
-                  const itCode = it.code || it.itemCode || it.item_code || it.sku || fallbackItemCode;
-
-                  return {
-                    description: itDesc,
-                    itemDescription: itDesc,
-                    code: itCode,
-                    itemCode: itCode,
-                    poQty: itQty,
-                    grnQty: itQty,
-                    invoiceQty: itQty,
-                    invoicedQty: itQty,
-                    poRate: itRate,
-                    invoiceRate: itRate,
-                    poUnitPrice: itRate,
-                    invoicedUnitPrice: itRate,
-                    priceDiscrepancy: false,
-                    qtyDiscrepancy: false,
-                    status: 'Matched',
-                    notes: 'Matched',
-                  };
-                });
-
-                const hasPhysicalGrn = Boolean(
-                  foundStockIn ||
-                  match.deliveryNote ||
-                  match.grnId ||
-                  (foundStockIn && stockInItems.length > 0) ||
-                  targetMsrf?.stockVerificationStatus === 'Full_Stock_Available' ||
-                  targetMsrf?.procurementStatus === 'Closed' ||
-                  targetMsrf?.isStockInFulfilled
-                );
-                const dynamicGrnNumber = foundStockIn?.stockInNo || match.deliveryNote || (foundStockIn ? foundStockIn.stockInNo : '-');
-
-                loadedInvoice = {
-                  id: match.id,
-                  invoiceNumber: match.invoiceNumber || match.invoice_number,
-                  invoiceDate: match.date || match.invoice_date,
-                  supplierName: match.supplier || match.supplier_name,
-                  purchaseOrderNumber: linkedPoNumber || match.poNumber || match.purchase_order_no || 'CTPO#2554',
-                  subtotal: dynamicSubtotal,
-                  taxAmount: dynamicTax,
-                  totalAmount: dynamicTotal,
-                  outstandingBalance: match.balance ?? dynamicTotal,
-                  paymentStatus: match.status || 'Due',
-                  matchingStatus: match.matchingStatus || 'Verified_Matching',
-                  items: mappedItems,
-                };
-                loadedMatch = {
-                  overallStatus: 'Verified_Matching' as any,
-                  poId: `po_${linkedPoNumber || 'ctpo2554'}`,
-                  poNumber: linkedPoNumber || 'CTPO#2554',
-                  poStatus: foundPo?.approval || 'Approved',
-                  isPoApproved: true,
-                  hasGrn: hasPhysicalGrn,
-                  grnNumber: dynamicGrnNumber,
-                  totalVariance: 0,
-                  subtotalVariance: 0,
-                  taxVariance: 0,
-                  reasons: [],
-                  itemVariances: mappedItems,
-                };
-              }
-            }
-          } catch {}
-        }
+      const res = await supplierInvoiceApiService.getInvoice(invoiceId);
+      if (res.success && res.invoice) {
+        loadedInvoice = res.invoice;
+        loadedMatch = res.matchDetails || (typeof res.invoice.matchDetails === 'object' ? res.invoice.matchDetails : null);
+        loadedLogs = res.auditLogs || [];
       }
 
       if (loadedInvoice) {
@@ -503,14 +96,13 @@ export function ThreeWayMatchModal({
         setMatchDetails(loadedMatch);
         setAuditLogs(loadedLogs);
 
-        // Fallback resolution of linkedOrderRef if loaded from API
-        if (typeof window !== 'undefined') {
-          try {
-            const rawPos = localStorage.getItem('crm_purchase_orders');
-            const targetPoNum = loadedInvoice.purchaseOrderNumber;
-            if (rawPos && targetPoNum) {
-              const pos = JSON.parse(rawPos);
-              const p = pos.find((x: any) => x.poNumber === targetPoNum || x.id === targetPoNum);
+        const targetPoNum = loadedInvoice.purchaseOrderNumber;
+        if (targetPoNum) {
+          purchaseOrderApiService
+            .getPurchaseOrders({ limit: 50 })
+            .then((poRes) => {
+              const pos = poRes?.orders || [];
+              const p: any = pos.find((x: any) => x.poNumber === targetPoNum || x.id === targetPoNum);
               if (p) {
                 let ref = '';
                 if (p.projectNumber && p.projectName) {
@@ -524,11 +116,11 @@ export function ThreeWayMatchModal({
                 }
                 if (ref) setLinkedOrderRef(ref);
               }
-            }
-          } catch {}
+            })
+            .catch(() => {});
         }
       } else {
-        setActionError('Supplier invoice not found');
+        setActionError('Supplier invoice not found in database');
       }
     } catch (err: any) {
       setActionError(err.message || 'Failed to load invoice match audit');
@@ -592,34 +184,10 @@ export function ThreeWayMatchModal({
       setActionLoading(true);
       setActionError('');
       setActionSuccess('');
-      try {
-        await supplierInvoiceApiService.approvePayment(invoiceId);
-      } catch {}
+      await supplierInvoiceApiService.approvePayment(invoiceId);
       const approverName = effectiveUser?.name || 'Mustafa';
       const approvedAt = new Date().toISOString();
-      if (typeof window !== 'undefined') {
-        const raw = localStorage.getItem('crm_purchase_invoices_list');
-        if (raw) {
-          try {
-            const list = JSON.parse(raw);
-            if (Array.isArray(list)) {
-              const updated = list.map((item: any) =>
-                item.id === invoiceId || item.invoiceNumber === invoiceId
-                  ? {
-                      ...item,
-                      matchingStatus: 'Approved',
-                      matching_status: 'Approved',
-                      paymentApprovedByName: approverName,
-                      paymentApprovedAt: approvedAt,
-                    }
-                  : item
-              );
-              localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(updated));
-              window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
-            }
-          } catch {}
-        }
-      }
+      window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
       setActionSuccess('Invoice approved for payment disbursement.');
       setInvoice((prev) =>
         prev

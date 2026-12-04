@@ -4,17 +4,18 @@ import React, { useState, useEffect } from 'react';
 import { Menu, Plus, Settings, ChevronDown, Edit, Trash2, CheckCircle2, X } from 'lucide-react';
 import { TaskTypeItem } from '@/types/settings';
 import { TASK_TYPES } from '@/data/settingsMockData';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 export function TaskSettingsTab() {
-  const [tasks, setTasks] = useState<TaskTypeItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_task_types_v2');
-        if (saved) return JSON.parse(saved);
-      } catch (e) { }
-    }
-    return TASK_TYPES;
-  });
+  const [tasks, setTasks] = useState<TaskTypeItem[]>(TASK_TYPES);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<TaskTypeItem[]>('cezcon_task_types_v2').then((saved) => {
+      if (Array.isArray(saved) && saved.length > 0) {
+        setTasks(saved);
+      }
+    });
+  }, []);
 
   const [search, setSearch] = useState('');
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -37,9 +38,9 @@ export function TaskSettingsTab() {
 
   const saveTasks = (updated: TaskTypeItem[]) => {
     setTasks(updated);
-    try {
-      localStorage.setItem('cezcon_task_types_v2', JSON.stringify(updated));
-    } catch (e) { }
+    appConfigApiService.setConfig('cezcon_task_types_v2', updated, 'task_types').catch((e) =>
+      console.error('Failed to persist task types to D1:', e)
+    );
   };
 
   const filteredTasks = tasks.filter((t) =>

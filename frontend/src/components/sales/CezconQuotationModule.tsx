@@ -37,6 +37,7 @@ import { filterQuotationsByScope, canConvertQuotation } from '@/services/crmData
 import { CrmQuotation } from '@/types/enterprise-crm';
 import { QuotationVoucherModal } from '@/components/sales/QuotationVoucherModal';
 import { CezconDateInput } from '@/components/ui/CezconDateInput';
+import { proformaApiService } from '@/services/salesAuxiliaryApiService';
 import { cn } from '@/lib/utils';
 
 interface CezconQuotationModuleProps {
@@ -607,7 +608,7 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
     profVatType === 'With VAT' ? Math.round(profSubtotalAfterDiscount * (profVatRate / 100) * 100) / 100 : 0;
   const profGrandTotal = profSubtotalAfterDiscount + profCalculatedVat + profNumAdjustment;
 
-  const handleSubmitProforma = (e: React.FormEvent) => {
+  const handleSubmitProforma = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!proformaTargetQuote) return;
 
@@ -626,9 +627,8 @@ export function CezconQuotationModule({ initialCreate = false }: CezconQuotation
         status: 'Pending',
         owner: proformaTargetQuote.owner || 'Super Admin',
       };
-      const saved = localStorage.getItem('crm_proforma_invoices');
-      const existing = saved ? JSON.parse(saved) : [];
-      localStorage.setItem('crm_proforma_invoices', JSON.stringify([newPi, ...existing]));
+      await proformaApiService.createProforma(newPi as any);
+      window.dispatchEvent(new Event('crm_proformas_updated'));
     } catch (err) {}
 
     convertQuotationToSalesOrder(proformaTargetQuote.id);

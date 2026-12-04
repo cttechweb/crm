@@ -66,6 +66,7 @@ import {
   msrfApiService,
   purchaseQuotationApiService,
 } from '@/services/procurementApiService';
+import { appConfigApiService, crmCatalogApiService } from '@/services/extendedApiService';
 import { MsrfManagement, isAuthorizedPurchaseUser } from '@/components/purchase/MsrfManagement';
 import { QuotationComparison } from '@/components/purchase/QuotationComparison';
 import { PurchaseApprovalModal } from '@/components/purchase/PurchaseApprovalModal';
@@ -73,6 +74,7 @@ import { ThreeWayMatchModal } from '@/components/purchase/ThreeWayMatchModal';
 import { RecordPaymentModal } from '@/components/purchase/RecordPaymentModal';
 import { PurchaseDashboard } from '@/components/purchase/PurchaseDashboard';
 import { SupplierReconciliationView } from '@/components/purchase/SupplierReconciliationView';
+import { SupplierDetailView, SupplierExtraMeta } from '@/components/purchase/SupplierDetailView';
 import { LegacyMigrationView } from '@/components/purchase/LegacyMigrationView';
 import { notificationService } from '@/services/notificationService';
 import { dispatchProcurementPopup } from '@/components/purchase/ProcurementNotificationToast';
@@ -251,23 +253,9 @@ export const baselinePurchaseOrders: any[] = [
 ];
 const mockPurchaseOrders: any[] = baselinePurchaseOrders;
 
-// Persistent Approval Registry Helper: Ensures approved statuses survive page refreshes and fallbacks
+// Persistent Approval Helper: D1 holds authoritative approval state directly on PO records
 export const applyApprovalRegistry = (orders: any[]): any[] => {
-  if (typeof window === 'undefined' || !Array.isArray(orders)) return orders;
-  try {
-    const rawRegistry = localStorage.getItem('crm_po_approvals_registry');
-    if (!rawRegistry) return orders;
-    const registry = JSON.parse(rawRegistry);
-    return orders.map((o) => {
-      const key = o.poNumber || o.id;
-      if (key && registry[key]) {
-        return { ...o, ...registry[key] };
-      }
-      return o;
-    });
-  } catch {
-    return orders;
-  }
+  return Array.isArray(orders) ? orders : [];
 };
 const defaultPurchaseInvoicesList: any[] = [];
 const mockPurchasePayments: any[] = [];
@@ -419,29 +407,13 @@ function PurchasePageInner() {
     return mockIds.includes(id) || mockNames.includes(n) || mockNames.some((m) => n === m || n.startsWith(m));
   };
 
-  const [suppliersList, setSuppliersList] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_suppliers_list');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) {
-            const cleaned = parsed.filter((s) => !isMockSupplier(s));
-            if (cleaned.length > 0) return cleaned;
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return defaultSuppliersList;
-  });
+  const [suppliersList, setSuppliersList] = useState<any[]>([]);
 
   useEffect(() => {
     const fetchLiveSuppliers = async () => {
       try {
         const res = await supplierApiService.getSuppliers({ limit: 200 });
-        if (res && res.success && Array.isArray(res.suppliers) && res.suppliers.length > 0) {
+        if (res && res.success && Array.isArray(res.suppliers)) {
           const cleaned = res.suppliers
             .filter((s: any) => !isMockSupplier(s))
             .map((s: any, idx: number) => ({
@@ -461,12 +433,7 @@ function PurchasePageInner() {
               ownerAvatar: s.ownerAvatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
               status: s.status || 'Active',
             }));
-          if (cleaned.length > 0) {
-            setSuppliersList(cleaned);
-            if (typeof window !== 'undefined') {
-              localStorage.setItem('crm_suppliers_list', JSON.stringify(cleaned));
-            }
-          }
+          setSuppliersList(cleaned);
         }
       } catch (err) {
         console.error('Failed to fetch live suppliers from API:', err);
@@ -476,22 +443,10 @@ function PurchasePageInner() {
     fetchLiveSuppliers();
 
     const handleSuppliersUpdated = () => {
-      if (typeof window !== 'undefined') {
-        try {
-          const stored = localStorage.getItem('crm_suppliers_list');
-          if (stored) {
-            const parsed = JSON.parse(stored);
-            if (Array.isArray(parsed)) {
-              setSuppliersList(parsed.filter((s) => !isMockSupplier(s)));
-            }
-          }
-        } catch {}
-      }
       fetchLiveSuppliers();
     };
 
     window.addEventListener('crm_suppliers_updated', handleSuppliersUpdated);
-    window.addEventListener('storage', handleSuppliersUpdated);
     return () => {
       window.removeEventListener('crm_suppliers_updated', handleSuppliersUpdated);
       window.removeEventListener('storage', handleSuppliersUpdated);
@@ -593,9 +548,6 @@ function PurchasePageInner() {
 
         const updated = [...suppliersList, ...newSuppliers];
         setSuppliersList(updated);
-        try {
-          localStorage.setItem('crm_suppliers_list', JSON.stringify(updated));
-        } catch (err) { }
         newSuppliers.forEach((sup) => contextAddSupplier(sup));
         supplierApiService.syncBatchSuppliers(newSuppliers).catch(() => { });
 
@@ -614,23 +566,85 @@ function PurchasePageInner() {
   };
 
   const [isAddSupplierModalOpen, setIsAddSupplierModalOpen] = useState(false);
-  const [newSupplierForm, setNewSupplierForm] = useState({
+  const [supplierExtraMetaMap, setSupplierExtraMetaMap] = useState<Record<string, SupplierExtraMeta>>({});
+  const getInitialSupplierForm = () => ({
     name: '',
     companyName: '',
     trn: '',
     phone: '',
+    mobile: '',
+    contactPerson: '',
     email: '',
     address: '',
     paymentTerms: '30 Days',
+    status: 'Active',
+    owner: currentUser?.name || '',
+    companyGroup: '',
+    tags: '',
+    source: '',
+    sourceName: '',
+    industryType: '',
+    location: '',
+    noOfEmployees: '',
+    website: '',
   });
+  const [newSupplierForm, setNewSupplierForm] = useState(getInitialSupplierForm);
   const [activeSupplierDropdownId, setActiveSupplierDropdownId] = useState<string | null>(null);
   const [editingSupplierId, setEditingSupplierId] = useState<string | null>(null);
   const [viewingSupplier, setViewingSupplier] = useState<any | null>(null);
+
+  useEffect(() => {
+    appConfigApiService
+      .getConfig<Record<string, SupplierExtraMeta>>('crm_supplier_extra_meta')
+      .then((res) => {
+        if (res && typeof res === 'object') setSupplierExtraMetaMap(res);
+      })
+      .catch(() => {});
+  }, []);
+
+  const openEditSupplierModal = (sup: any) => {
+    const supId = String(sup.id || sup.name || sup.supplierName || '');
+    const meta = supplierExtraMetaMap[supId] || {};
+    setEditingSupplierId(sup.id);
+    setNewSupplierForm({
+      name: sup.name || sup.supplierName || '',
+      companyName: sup.companyName || '',
+      trn: sup.trn || '',
+      phone: sup.phone || sup.contact || '',
+      mobile: sup.mobile || sup.phone || sup.contact || '',
+      contactPerson: sup.contactPerson || sup.contact_person || '',
+      email: sup.email || '',
+      address: sup.address || '',
+      paymentTerms: sup.paymentTerms || '30 Days',
+      status: sup.status || 'Active',
+      owner: sup.owner || currentUser?.name || '',
+      companyGroup: meta.companyGroup || sup.companyName || '',
+      tags: meta.tags || '',
+      source: meta.source || '',
+      sourceName: meta.sourceName || '',
+      industryType: meta.industryType || '',
+      location: meta.location || sup.city || '',
+      noOfEmployees: meta.noOfEmployees || '',
+      website: meta.website || '',
+    });
+    setIsAddSupplierModalOpen(true);
+  };
 
   const handleAddNewSupplier = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newSupplierForm.name.trim()) return;
     const trimmedName = newSupplierForm.name.trim();
+
+    const extraPayload: SupplierExtraMeta = {
+      companyGroup: newSupplierForm.companyGroup.trim() || undefined,
+      tags: newSupplierForm.tags.trim() || undefined,
+      source: newSupplierForm.source.trim() || undefined,
+      sourceName: newSupplierForm.sourceName.trim() || undefined,
+      industryType: newSupplierForm.industryType.trim() || undefined,
+      location: newSupplierForm.location.trim() || undefined,
+      noOfEmployees: newSupplierForm.noOfEmployees.trim() || undefined,
+      website: newSupplierForm.website.trim() || undefined,
+    };
 
     if (editingSupplierId) {
       const updatedSup = {
@@ -640,57 +654,65 @@ function PurchasePageInner() {
         trn: newSupplierForm.trn.trim() || undefined,
         contact: newSupplierForm.phone.trim() || undefined,
         phone: newSupplierForm.phone.trim() || undefined,
+        mobile: newSupplierForm.mobile.trim() || newSupplierForm.phone.trim() || undefined,
+        contactPerson: newSupplierForm.contactPerson.trim() || undefined,
         email: newSupplierForm.email.trim() || undefined,
         address: newSupplierForm.address.trim() || undefined,
         paymentTerms: newSupplierForm.paymentTerms.trim() || undefined,
+        status: newSupplierForm.status || 'Active',
+        owner: newSupplierForm.owner.trim() || undefined,
       };
       contextUpdateSupplier(editingSupplierId, updatedSup);
       supplierApiService.updateSupplier(editingSupplierId, updatedSup).catch(() => { });
       const updated = suppliersList.map((s) => (s.id === editingSupplierId ? { ...s, ...updatedSup } : s));
       setSuppliersList(updated);
-      try {
-        localStorage.setItem('crm_suppliers_list', JSON.stringify(updated));
-      } catch (err) { }
+      if (viewingSupplier?.id === editingSupplierId) {
+        setViewingSupplier({ ...viewingSupplier, ...updatedSup });
+      }
+      const nextMetaMap = { ...supplierExtraMetaMap, [String(editingSupplierId)]: extraPayload };
+      setSupplierExtraMetaMap(nextMetaMap);
+      appConfigApiService.setConfig('crm_supplier_extra_meta', nextMetaMap, 'suppliers').catch(() => {});
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('crm_suppliers_updated'));
       }
       setIsAddSupplierModalOpen(false);
       setEditingSupplierId(null);
-      setNewSupplierForm({ name: '', companyName: '', trn: '', phone: '', email: '', address: '', paymentTerms: '30 Days' });
+      setNewSupplierForm(getInitialSupplierForm());
       return;
     }
 
+    const supId = `sup_${Date.now()}`;
     const sup: any = {
-      id: `sup_${Date.now()}`,
+      id: supId,
       slNo: suppliersList.length + 1,
       name: trimmedName,
       supplierName: trimmedName,
       companyName: newSupplierForm.companyName.trim() || undefined,
       trn: newSupplierForm.trn.trim() || undefined,
       contact: newSupplierForm.phone.trim() || undefined,
-      contactPerson: trimmedName,
+      contactPerson: newSupplierForm.contactPerson.trim() || trimmedName,
       phone: newSupplierForm.phone.trim() || undefined,
+      mobile: newSupplierForm.mobile.trim() || newSupplierForm.phone.trim() || undefined,
       email: newSupplierForm.email.trim() || undefined,
       address: newSupplierForm.address.trim() || undefined,
       paymentTerms: newSupplierForm.paymentTerms.trim() || undefined,
       outstanding: 0,
-      status: 'Active',
-      owner: currentUser?.name || 'Musthafa Chirammal',
+      status: newSupplierForm.status || 'Active',
+      owner: newSupplierForm.owner.trim() || currentUser?.name || 'Musthafa Chirammal',
       ownerAvatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces',
     };
     contextAddSupplier(sup);
     const updated = [...suppliersList, sup];
     setSuppliersList(updated);
-    try {
-      localStorage.setItem('crm_suppliers_list', JSON.stringify(updated));
-    } catch (err) { }
     supplierApiService.createSupplier(sup).catch(() => { });
-    supplierApiService.migrateLocalSuppliersToDatabase(true).catch(() => { });
+    const nextMetaMap = { ...supplierExtraMetaMap, [supId]: extraPayload };
+    setSupplierExtraMetaMap(nextMetaMap);
+    appConfigApiService.setConfig('crm_supplier_extra_meta', nextMetaMap, 'suppliers').catch(() => {});
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('crm_suppliers_updated'));
     }
     setIsAddSupplierModalOpen(false);
-    setNewSupplierForm({ name: '', companyName: '', trn: '', phone: '', email: '', address: '', paymentTerms: '30 Days' });
+    setNewSupplierForm(getInitialSupplierForm());
   };
 
   const handleDeleteSupplier = async (supId: string, supName: string) => {
@@ -704,9 +726,6 @@ function PurchasePageInner() {
       }
       const updated = suppliersList.filter((s) => s.id !== supId && (s.name || s.supplierName) !== supName);
       setSuppliersList(updated);
-      try {
-        localStorage.setItem('crm_suppliers_list', JSON.stringify(updated));
-      } catch (err) { }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('crm_suppliers_updated'));
       }
@@ -717,20 +736,7 @@ function PurchasePageInner() {
   };
 
   // Stores State & Add Modal
-  const [storesList, setStoresList] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_stores_list');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return defaultStoresList;
-  });
+  const [storesList, setStoresList] = useState<any[]>(defaultStoresList);
 
   useEffect(() => {
     storeApiService
@@ -750,13 +756,9 @@ function PurchasePageInner() {
             status: s.status || (s.isActive !== 0 && s.is_active !== 0 ? 'Active' : 'Inactive'),
           }));
           setStoresList(mapped);
-          try {
-            localStorage.setItem('crm_stores_list', JSON.stringify(mapped));
-          } catch (e) { }
         }
       })
       .catch(() => { });
-    storeApiService.migrateLocalStoresToDatabase().catch(() => { });
   }, []);
 
   const [isAddStoreModalOpen, setIsAddStoreModalOpen] = useState(false);
@@ -798,9 +800,6 @@ function PurchasePageInner() {
       }
       const updated = storesList.map((s) => (s.id === editingStoreId ? { ...s, ...storeData } : s));
       setStoresList(updated);
-      try {
-        localStorage.setItem('crm_stores_list', JSON.stringify(updated));
-      } catch (e) { }
       setIsAddStoreModalOpen(false);
       setEditingStoreId(null);
       setNewStoreForm({ name: '', code: '', location: '', manager: '', phone: '', capacity: '' });
@@ -810,16 +809,9 @@ function PurchasePageInner() {
     try {
       const res = await storeApiService.createStore(storeData);
       const created = res.store || storeData;
-      const updated = [...storesList, created];
-      setStoresList(updated);
-      localStorage.setItem('crm_stores_list', JSON.stringify(updated));
+      setStoresList((prev) => [...prev, created]);
     } catch (err) {
-      console.warn('Failed to save store to backend, stored locally:', err);
-      const updated = [...storesList, storeData];
-      setStoresList(updated);
-      try {
-        localStorage.setItem('crm_stores_list', JSON.stringify(updated));
-      } catch (e) { }
+      console.warn('Failed to save store to backend:', err);
     }
     setIsAddStoreModalOpen(false);
     setNewStoreForm({ name: '', code: '', location: '', manager: '', phone: '', capacity: '' });
@@ -835,9 +827,6 @@ function PurchasePageInner() {
       }
       const updated = storesList.filter((s) => s.id !== storeId);
       setStoresList(updated);
-      try {
-        localStorage.setItem('crm_stores_list', JSON.stringify(updated));
-      } catch (e) { }
     }
   };
 
@@ -867,9 +856,6 @@ function PurchasePageInner() {
     contextAddStockTransfer(transferData);
     const updated = [transferData, ...transfers];
     setTransfers(updated);
-    try {
-      localStorage.setItem('crm_stock_transfers', JSON.stringify(updated));
-    } catch (err) { }
     setIsAddTransferModalOpen(false);
     setNewTransferForm({ transferNo: '', transferFrom: 'MAIN WAREHOUSE', transferTo: 'M-42 OFFICE & SHOWROOM', notes: '' });
   };
@@ -897,36 +883,7 @@ function PurchasePageInner() {
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
-  const [purchaseOrders, setPurchaseOrders] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const rawDel = localStorage.getItem('crm_deleted_po_numbers') || '[]';
-        const deletedSet = new Set(JSON.parse(rawDel).map((s: string) => String(s).trim().toLowerCase()));
-
-        const stored = localStorage.getItem('crm_purchase_orders');
-        if (stored !== null) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const filtered = parsed.filter((po: any) => {
-              const k1 = String(po.poNumber || '').trim().toLowerCase();
-              const k2 = String(po.id || '').trim().toLowerCase();
-              return (!k1 || !deletedSet.has(k1)) && (!k2 || !deletedSet.has(k2));
-            });
-            return applyApprovalRegistry(filtered);
-          }
-        }
-        const filteredBaseline = baselinePurchaseOrders.filter((po: any) => {
-          const k1 = String(po.poNumber || '').trim().toLowerCase();
-          const k2 = String(po.id || '').trim().toLowerCase();
-          return (!k1 || !deletedSet.has(k1)) && (!k2 || !deletedSet.has(k2));
-        });
-        return applyApprovalRegistry(filteredBaseline);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return applyApprovalRegistry(baselinePurchaseOrders);
-  });
+  const [purchaseOrders, setPurchaseOrders] = useState<any[]>([]);
 
   // Purchase Order View Mode & Form State (Exact Cezcon CRM layout)
   const [poViewMode, setPoViewMode] = useState<'list' | 'add' | 'details'>('list');
@@ -948,24 +905,12 @@ function PurchasePageInner() {
         purchaseOrderApiService.deletePurchaseOrder(poNumber).catch(() => {});
       }
 
-      // Add to permanent local deleted blacklist
-      try {
-        const rawDel = localStorage.getItem('crm_deleted_po_numbers') || '[]';
-        const deletedArr: string[] = JSON.parse(rawDel);
-        if (poId && !deletedArr.includes(poId)) deletedArr.push(poId);
-        if (poNumber && !deletedArr.includes(poNumber)) deletedArr.push(poNumber);
-        localStorage.setItem('crm_deleted_po_numbers', JSON.stringify(deletedArr));
-      } catch {}
-
       const updated = purchaseOrders.filter(
         (po) => po.id !== poId && po.poNumber !== poNumber && (!poNumber || po.poNumber !== targetId)
       );
       setPurchaseOrders(updated);
-      try {
-        localStorage.setItem('crm_purchase_orders', JSON.stringify(updated));
+      if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('crm_purchase_orders_updated'));
-      } catch (e) {
-        console.error(e);
       }
       contextDeletePurchaseOrder(poId);
       setActivePoActionDropdownId(null);
@@ -1026,13 +971,11 @@ function PurchasePageInner() {
             : inv
         );
         setPurchaseInvoicesList(updatedInvoices);
+        if (target.id) {
+          supplierInvoiceApiService.updateInvoice(target.id, { deliveryStatus: deliveryStatusModalSelected } as any).catch(() => {});
+        }
         if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(updatedInvoices));
-            window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
-          } catch (e) {
-            console.error(e);
-          }
+          window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
         }
         if (
           viewingInvoiceRecord &&
@@ -1058,12 +1001,7 @@ function PurchasePageInner() {
           );
         }
         if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_orders', JSON.stringify(updatedPOs));
-            window.dispatchEvent(new Event('crm_purchase_orders_updated'));
-          } catch (e) {
-            console.error(e);
-          }
+          window.dispatchEvent(new Event('crm_purchase_orders_updated'));
         }
         if (target.id) {
           contextUpdatePurchaseOrder(target.id, { deliveryStatus: deliveryStatusModalSelected });
@@ -1083,13 +1021,11 @@ function PurchasePageInner() {
           : inv
       );
       setPurchaseInvoicesList(updatedInvoices);
+      if (target.id) {
+        supplierInvoiceApiService.updateInvoice(target.id, { payment_status: paymentStatusModalSelected } as any).catch(() => {});
+      }
       if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(updatedInvoices));
-          window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
-        } catch (e) {
-          console.error(e);
-        }
+        window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
       }
       if (
         viewingInvoiceRecord &&
@@ -1209,17 +1145,11 @@ function PurchasePageInner() {
   };
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('cezcon_saved_terms_templates') || localStorage.getItem('crm_po_terms_templates');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          setPoTermsTemplates((prev) => ({ ...prev, ...parsed }));
-        }
+    appConfigApiService.getConfig<Record<string, string>>('crm_po_terms_templates').then((parsed) => {
+      if (parsed && typeof parsed === 'object') {
+        setPoTermsTemplates((prev) => ({ ...prev, ...parsed }));
       }
-    } catch (e) {
-      console.error(e);
-    }
+    });
   }, []);
 
   const [isPoNumberSettingsModalOpen, setIsPoNumberSettingsModalOpen] = useState<boolean>(false);
@@ -1366,25 +1296,11 @@ function PurchasePageInner() {
     );
   }, [liveMsrfs, msrfDropdownSearch]);
 
-  // Load live MSRFs from API and LocalStorage fallback
+  // Load live MSRFs strictly from D1 API
   const loadLiveMsrfs = useCallback(async () => {
     try {
       const res = await msrfApiService.getMSRFs();
-      let list = res.success && res.requests ? [...res.requests] : [];
-      if (typeof window !== 'undefined') {
-        try {
-          const localStored = localStorage.getItem('crm_material_service_requests');
-          if (localStored) {
-            const parsed = JSON.parse(localStored);
-            if (Array.isArray(parsed)) {
-              const ids = new Set(list.map((r) => r.id));
-              parsed.forEach((item) => {
-                if (!ids.has(item.id)) list.push(item);
-              });
-            }
-          }
-        } catch { }
-      }
+      const list = res.success && res.requests ? [...res.requests] : [];
       setLiveMsrfs(list);
     } catch (err) {
       console.error('Failed to load live MSRFs for PO autofill:', err);
@@ -1396,12 +1312,10 @@ function PurchasePageInner() {
     const handleMsrfSync = () => loadLiveMsrfs();
     if (typeof window !== 'undefined') {
       window.addEventListener('crm_msrf_updated', handleMsrfSync);
-      window.addEventListener('storage', handleMsrfSync);
     }
     return () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('crm_msrf_updated', handleMsrfSync);
-        window.removeEventListener('storage', handleMsrfSync);
       }
     };
   }, [loadLiveMsrfs]);
@@ -1440,19 +1354,6 @@ function PurchasePageInner() {
             quotes = quoteRes.quotations;
           }
         } catch { }
-
-        // Fallback check from localStorage
-        if (quotes.length === 0 && typeof window !== 'undefined') {
-          try {
-            const localQ = localStorage.getItem('crm_supplier_quotations');
-            if (localQ) {
-              const parsed = JSON.parse(localQ);
-              if (Array.isArray(parsed)) {
-                quotes = parsed.filter((q) => q.msrfId === msrfId);
-              }
-            }
-          } catch { }
-        }
 
         setAutofillQuotations(quotes);
 
@@ -1658,15 +1559,6 @@ function PurchasePageInner() {
     const quoteParam = searchParams.get('quoteId');
     const actionParam = searchParams.get('action');
     if (mainTab === 'po') {
-      try {
-        const stored = localStorage.getItem('crm_purchase_orders');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setPurchaseOrders(parsed);
-          }
-        }
-      } catch (e) {}
       const combinedKey = `${msrfParam || ''}_${quoteParam || ''}_${actionParam || ''}`;
       if ((actionParam === 'add' || msrfParam) && processedMsrfParamRef.current !== combinedKey) {
         processedMsrfParamRef.current = combinedKey;
@@ -1805,175 +1697,29 @@ function PurchasePageInner() {
   const normalizeStockVoucherKey = (key?: string) => (key || '').replace(/[\s-]+/g, '').toUpperCase();
   const defaultStockInList: any[] = [];
 
-  const [stockInList, setStockInList] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_stock_in_list');
-        if (stored !== null) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) {
-            // Filter out old mock records starting with si_9 (si_923 ... si_914) or matching mock stock in numbers
-            const filtered = parsed.filter(
-              (it: any) =>
-                !String(it.id || '').startsWith('si_9') &&
-                !['STK 923', 'STK 922', 'STK 921', 'STK 920', 'STK 919', 'STK 918', 'STK 917', 'STK 916', 'STK 915', 'STK 914', 'STK 977', 'STK-977'].includes(it.stockInNo)
-            );
-            const seen = new Set<string>();
-            const cleanList: any[] = [];
-            for (const r of filtered) {
-              const k = normalizeStockVoucherKey(r.stockInNo) || r.id;
-              if (k === 'STK977') continue;
-              if (!seen.has(k)) {
-                seen.add(k);
-                const cleanNo = r.stockInNo && r.stockInNo.startsWith('STK ')
-                  ? r.stockInNo.replace('STK ', 'STK-')
-                  : r.stockInNo;
-                if (cleanNo === 'STK-970' || k === 'STK970' || (r.lpoNumber || '').includes('3333')) {
-                  const existingQty = r.items?.[0]?.qty || r.totalItems || '4';
-                  const items = (r.items && r.items.length > 0 ? r.items : []).map((it: any) => ({
-                    ...it,
-                    qty: String(it.qty || existingQty),
-                    lpoQty: Number(it.lpoQty || it.qty || existingQty),
-                    balanceQty: 0,
-                    currentStock: Number(it.qty || existingQty),
-                  }));
-                  cleanList.push({
-                    ...r,
-                    stockInNo: 'STK-970',
-                    totalItems: Number(existingQty),
-                    items: items.length > 0 ? items : [{
-                      id: 'si_item_1',
-                      item: 'Supply of 6 Units Mitsubishi 5.0 Ton Package AC',
-                      unit: 'Pcs',
-                      purchaseRate: '8800.00',
-                      sellingPrice: '11880.00',
-                      qty: String(existingQty),
-                      lpoQty: Number(existingQty),
-                      balanceQty: 0,
-                      currentStock: Number(existingQty),
-                    }],
-                  });
-                } else {
-                  cleanList.push({ ...r, stockInNo: cleanNo });
-                }
-              }
-            }
-            const has3333 = cleanList.some((s) => (s.lpoNumber || s.order || '').includes('3333'));
-            if (!has3333) {
-              cleanList.push({
-                id: 'si_stk_970_base',
-                slNo: cleanList.length + 1,
-                stockInNo: 'STK-970',
-                date: '12-11-2026',
-                supplier: 'Mueller Middle East FZE',
-                source: 'Mueller Middle East FZE',
-                warehouse: 'MAIN WAREHOUSE',
-                store: 'MAIN WAREHOUSE',
-                deliveryNote: 'DN-CTPO3333-01',
-                order: 'CTPO#3333 - Mueller Middle East FZE',
-                lpoNumber: 'CTPO#3333',
-                purchaseInvoiceNumber: 'PINV-CTPO3333',
-                totalItems: 4,
-                items: [{
-                  id: 'si_item_3333_1',
-                  item: 'Supply of 6 Units Mitsubishi 5.0 Ton Package AC',
-                  unit: 'Pcs',
-                  purchaseRate: '8800.00',
-                  sellingPrice: '11880.00',
-                  qty: '4',
-                  lpoQty: 4,
-                  balanceQty: 0,
-                  currentStock: 4,
-                }],
-              });
-            }
-            return cleanList;
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return defaultStockInList;
-  });
+  const [stockInList, setStockInList] = useState<any[]>([]);
 
   useEffect(() => {
     stockInApiService
       .getStockInRecords()
       .then((res) => {
         if (res && Array.isArray(res.records)) {
-          const serverRecords = res.records
-            .filter(
-              (r: any) =>
-                !String(r.id || '').startsWith('si_9') &&
-                !['STK 923', 'STK 922', 'STK 921', 'STK 920', 'STK 919', 'STK 918', 'STK 917', 'STK 916', 'STK 915', 'STK 914', 'STK 977', 'STK-977'].includes(r.stockInNo)
-            )
-            .map((r: any, idx: number) => {
-              const cleanNo = r.stockInNo && r.stockInNo.startsWith('STK ') ? r.stockInNo.replace('STK ', 'STK-') : r.stockInNo;
-              const isStk970 = cleanNo === 'STK-970' || (r.lpoNumber || '').includes('3333');
-              const existingQty = r.items?.[0]?.qty || r.totalItems || '4';
-              const rawItems = isStk970 && (!r.items || r.items.length === 0) ? [{
-                id: 'si_item_1',
-                item: 'Supply of 6 Units Mitsubishi 5.0 Ton Package AC',
-                unit: 'Pcs',
-                purchaseRate: '8800.00',
-                sellingPrice: '11880.00',
-                qty: String(existingQty),
-                lpoQty: Number(existingQty),
-                balanceQty: 0,
-                currentStock: Number(existingQty),
-              }] : (r.items || []);
-              const items = isStk970 ? rawItems.map((it: any) => ({
-                ...it,
-                qty: String(it.qty || existingQty),
-                lpoQty: Number(it.lpoQty || it.qty || existingQty),
-                balanceQty: 0,
-                currentStock: Number(it.qty || existingQty),
-              })) : rawItems;
-              return {
-                id: r.id,
-                slNo: r.slNo ?? idx + 1,
-                stockInNo: isStk970 ? 'STK-970' : cleanNo,
-                date: r.date,
-                supplier: r.supplier,
-                purchaseInvoiceNumber: r.purchaseInvoiceNumber || '',
-                deliveryNote: r.deliveryNote || '',
-                lpoNumber: r.lpoNumber || '',
-                store: r.store || 'MAIN WAREHOUSE',
-                createdBy: r.createdBy || '',
-                createdFormatted: r.createdFormatted || '',
-                items,
-                files: [],
-              };
-            });
-          setStockInList((prev) => {
-            const serverIds = new Set(serverRecords.map((s: any) => s.id));
-            const serverNormNos = new Set(serverRecords.map((s: any) => normalizeStockVoucherKey(s.stockInNo)));
-            const localOnly = (prev || []).filter((p: any) => {
-              if (p.id && serverIds.has(p.id)) return false;
-              const pNorm = normalizeStockVoucherKey(p.stockInNo);
-              if (pNorm && serverNormNos.has(pNorm)) return false;
-              return true;
-            });
-            const seen = new Set<string>();
-            const combined: any[] = [];
-            for (const r of [...localOnly, ...serverRecords]) {
-              const k = normalizeStockVoucherKey(r.stockInNo) || r.id;
-              if (!seen.has(k)) {
-                seen.add(k);
-                const cleanNo = r.stockInNo && r.stockInNo.startsWith('STK ')
-                  ? r.stockInNo.replace('STK ', 'STK-')
-                  : r.stockInNo;
-                combined.push({ ...r, stockInNo: cleanNo });
-              }
-            }
-            try {
-              localStorage.setItem('crm_stock_in_list', JSON.stringify(combined));
-            } catch (e) {
-              console.error(e);
-            }
-            return combined;
-          });
+          const serverRecords = res.records.map((r: any, idx: number) => ({
+            id: r.id,
+            slNo: r.slNo ?? idx + 1,
+            stockInNo: r.stockInNo && r.stockInNo.startsWith('STK ') ? r.stockInNo.replace('STK ', 'STK-') : r.stockInNo,
+            date: r.date,
+            supplier: r.supplier,
+            purchaseInvoiceNumber: r.purchaseInvoiceNumber || '',
+            deliveryNote: r.deliveryNote || '',
+            lpoNumber: r.lpoNumber || '',
+            store: r.store || 'MAIN WAREHOUSE',
+            createdBy: r.createdBy || '',
+            createdFormatted: r.createdFormatted || '',
+            items: r.items || [],
+            files: [],
+          }));
+          setStockInList(serverRecords);
         }
       })
       .catch(() => { });
@@ -2042,20 +1788,15 @@ function PurchasePageInner() {
 
   const [availableStockInProducts, setAvailableStockInProducts] = useState<
     Array<{ name: string; unit: string; purchaseRate: string; sellingPrice: string }>
-  >(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_stock_in_products');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return INITIAL_STOCK_IN_PRODUCTS;
-  });
+  >(INITIAL_STOCK_IN_PRODUCTS);
+
+  useEffect(() => {
+    appConfigApiService
+      .getConfig<Array<{ name: string; unit: string; purchaseRate: string; sellingPrice: string }>>('cezcon_stock_in_products')
+      .then((saved) => {
+        if (Array.isArray(saved) && saved.length > 0) setAvailableStockInProducts(saved);
+      });
+  }, []);
 
   const [isStockInAddingNewProductFullPage, setIsStockInAddingNewProductFullPage] = useState(false);
   const [currentStockInItemIndex, setCurrentStockInItemIndex] = useState<number>(0);
@@ -2183,12 +1924,9 @@ function PurchasePageInner() {
     delete updated[target];
     setPoTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-      localStorage.setItem('crm_po_terms_templates', JSON.stringify(updated));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('crm_po_terms_templates', updated, 'po_terms')
+      .catch((err) => console.error('Failed to persist PO terms templates to D1:', err));
 
     if (poFormData.termsCondition === target) {
       setPoFormData((prev) => ({ ...prev, termsCondition: 'Select' }));
@@ -2205,12 +1943,9 @@ function PurchasePageInner() {
     const updated = { ...poTermsTemplates, [title]: content };
     setPoTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-      localStorage.setItem('crm_po_terms_templates', JSON.stringify(updated));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('crm_po_terms_templates', updated, 'po_terms')
+      .catch((err) => console.error('Failed to persist PO terms templates to D1:', err));
 
     setPoFormData((prev) => ({
       ...prev,
@@ -2234,12 +1969,9 @@ function PurchasePageInner() {
     const updated = { ...poTermsTemplates, [title]: content };
     setPoTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-      localStorage.setItem('crm_po_terms_templates', JSON.stringify(updated));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('crm_po_terms_templates', updated, 'po_terms')
+      .catch((err) => console.error('Failed to persist PO terms templates to D1:', err));
 
     setPoFormData((prev) => ({
       ...prev,
@@ -2317,25 +2049,13 @@ function PurchasePageInner() {
         quotationId: selectedAutofillQuoteId || undefined,
       };
 
-      // Clear any stale approval record from registry
-      try {
-        const rawReg = localStorage.getItem('crm_po_approvals_registry') || '{}';
-        const reg = JSON.parse(rawReg);
-        if (effectivePoNumber && reg[effectivePoNumber]) delete reg[effectivePoNumber];
-        if (newPo.id && reg[newPo.id]) delete reg[newPo.id];
-        localStorage.setItem('crm_po_approvals_registry', JSON.stringify(reg));
-      } catch {}
-
       const updated = [newPo, ...purchaseOrders.filter((p) => p.poNumber !== effectivePoNumber && p.id !== newPo.id)];
       setPurchaseOrders(updated);
       const afterSeq = computeNextPoSequence(updated);
       setPoNextNumber(afterSeq.nextNumberStr);
       setPoFormData((prev) => ({ ...prev, poNumber: afterSeq.fullPoNumber }));
-      try {
-        localStorage.setItem('crm_purchase_orders', JSON.stringify(updated));
+      if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('crm_purchase_orders_updated'));
-      } catch (e) {
-        console.error(e);
       }
       contextAddPurchaseOrder(newPo as any);
 
@@ -2450,31 +2170,8 @@ function PurchasePageInner() {
     let changed = false;
 
     let catalogProds: any[] = [];
-    let purchaseOrders: any[] = [];
-    let stockInRecords: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const rawMaster = localStorage.getItem('cezcon_products_master_live') || localStorage.getItem('crm_products_master');
-        if (rawMaster) {
-          const parsed = JSON.parse(rawMaster);
-          if (Array.isArray(parsed)) catalogProds = parsed;
-        }
-      } catch {}
-      try {
-        const rawPos = localStorage.getItem('crm_purchase_orders');
-        if (rawPos) {
-          const parsed = JSON.parse(rawPos);
-          if (Array.isArray(parsed)) purchaseOrders = parsed;
-        }
-      } catch {}
-      try {
-        const rawSi = localStorage.getItem('crm_stock_in_list');
-        if (rawSi) {
-          const parsed = JSON.parse(rawSi);
-          if (Array.isArray(parsed)) stockInRecords = parsed;
-        }
-      } catch {}
-    }
+    let currentPos: any[] = Array.isArray(purchaseOrders) ? purchaseOrders : [];
+    let stockInRecords: any[] = Array.isArray(stockInList) ? stockInList : [];
 
     const healed = invoices.map((inv: any) => {
       const rawItems = Array.isArray(inv.items) ? inv.items : [];
@@ -2503,7 +2200,7 @@ function PurchasePageInner() {
       // 2. Try matching from purchase orders
       let poItems: any[] = [];
       if (!matchedProd && inv.poNumber) {
-        const matchedPo = purchaseOrders.find((p: any) => p.poNumber === inv.poNumber || p.id === inv.poNumber);
+        const matchedPo = currentPos.find((p: any) => p.poNumber === inv.poNumber || p.id === inv.poNumber);
         if (matchedPo && Array.isArray(matchedPo.items) && matchedPo.items.length > 0) {
           poItems = matchedPo.items;
         }
@@ -2587,108 +2284,11 @@ function PurchasePageInner() {
     });
 
     return { healed, changed };
-  }, []);
+  }, [purchaseOrders, stockInList]);
 
-  const [purchaseInvoicesList, setPurchaseInvoicesList] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_purchase_invoices_list');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) {
-            // Keep only live created invoices (filter out dummy sample records)
-            const liveList = parsed.filter((item: any) => item.id !== 'inv-1' && item.id !== 'inv-2');
-            let catalogProds: any[] = [];
-            try {
-              const rawMaster = localStorage.getItem('cezcon_products_master_live') || localStorage.getItem('crm_products_master');
-              if (rawMaster) {
-                const p = JSON.parse(rawMaster);
-                if (Array.isArray(p)) catalogProds = p;
-              }
-            } catch {}
-            let changed = false;
-            const healed = liveList.map((inv: any) => {
-              const rawItems = Array.isArray(inv.items) ? inv.items : [];
-              const hasDummyPhilips = rawItems.some((it: any) =>
-                String(it.item || it.name || it.description || '').toUpperCase().includes('PHILIPS')
-              );
-              if (rawItems.length === 0 || hasDummyPhilips) {
-                changed = true;
-                const invSup = (inv.supplier || inv.supplier_name || '').trim().toLowerCase();
-                const matchedProd = catalogProds.find((p: any) => {
-                  const pSup = (p.preferredSupplier || p.supplier || '').trim().toLowerCase();
-                  return pSup && (pSup === invSup || invSup.includes(pSup) || pSup.includes(invSup));
-                });
-                const unitRate = Number(matchedProd?.sellingPrice || matchedProd?.purchaseRate || 5500);
-                const invAmt = Number(inv.amount || inv.subtotal || 27500);
-                const qty = unitRate > 0 ? Math.max(1, Math.round(invAmt / unitRate)) : 1;
-                const prodName = matchedProd?.name || (invSup.includes('futtaim') ? 'Carrier 4.0 Ton Ducted Split AC' : 'Air Conditioning Equipment');
-                const prodCode = matchedProd?.code || (invSup.includes('futtaim') ? 'CARR-40-DUCT' : 'PROD-01');
-                const prodBrand = matchedProd?.brand || (invSup.includes('futtaim') ? 'Carrier' : 'General');
-                return {
-                  ...inv,
-                  items: [
-                    {
-                      id: `item_${prodCode}`,
-                      item: prodName,
-                      name: prodName,
-                      description: prodName,
-                      code: prodCode,
-                      brand: prodBrand,
-                      unit: matchedProd?.unit || 'Pcs',
-                      qty: String(qty),
-                      rate: unitRate.toFixed(2),
-                      total: invAmt.toFixed(2),
-                    },
-                  ],
-                };
-              }
-              return inv;
-            });
-            if (changed) {
-              try {
-                localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(healed));
-              } catch {}
-            }
-            return applyApprovalRegistry(healed);
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return applyApprovalRegistry(baselinePurchaseOrders);
-  });
+  const [purchaseInvoicesList, setPurchaseInvoicesList] = useState<any[]>([]);
 
-  const [livePaymentsList, setLivePaymentsList] = useState<any[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_purchase_payments_list') || localStorage.getItem('crm_supplier_payments_list');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed
-              .filter((p: any) => p && p.amount !== 89.25 && p.voucherNo !== 'SPV-2026-0002' && p.reference !== 'UTR-2026-INV2026002')
-              .map((pmt: any, idx: number) => ({
-                ...pmt,
-                id: pmt.id || `sp_${idx}`,
-                slNo: pmt.slNo || idx + 1,
-                voucherNo: pmt.voucherNo || pmt.voucherNumber || pmt.voucher_number || pmt.voucher_no || `SPV-2026-000${idx + 1}`,
-                date: pmt.date || pmt.paymentDate || pmt.payment_date || getLiveTodayDateString(),
-                supplier: pmt.supplier || pmt.supplierName || pmt.supplier_name || '',
-                paymentMode: pmt.paymentMode || pmt.payment_mode || pmt.payment_method || 'Bank_Transfer',
-                reference: pmt.reference || pmt.referenceNo || pmt.reference_no || '',
-                amount: pmt.amount || 0,
-                status: pmt.status || 'Completed',
-              }));
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return mockPurchasePayments;
-  });
+  const [livePaymentsList, setLivePaymentsList] = useState<any[]>([]);
 
   const [paymentSupplierFilter, setPaymentSupplierFilter] = useState<string>('All');
   const [paymentModeFilter, setPaymentModeFilter] = useState<string>('All');
@@ -2733,13 +2333,8 @@ function PurchasePageInner() {
           })),
         }));
         setPurchaseInvoicesList(mapped);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(mapped));
-          } catch (e) {
-            console.error(e);
-          }
-        }
+      } else {
+        setPurchaseInvoicesList([]);
       }
     } catch (err) {
       console.warn('Could not fetch invoices from backend API, using local state:', err);
@@ -2766,13 +2361,8 @@ function PurchasePageInner() {
           allocations: pmt.allocations || [],
         }));
         setLivePaymentsList(mapped);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_payments_list', JSON.stringify(mapped));
-          } catch (e) {
-            console.error(e);
-          }
-        }
+      } else {
+        setLivePaymentsList([]);
       }
     } catch (err) {
       console.warn('Could not fetch payments from backend API, using local state:', err);
@@ -2786,15 +2376,7 @@ function PurchasePageInner() {
       } catch (err: any) {
         console.warn('API delete error, clearing locally:', err);
       }
-      setLivePaymentsList((prev) => {
-        const updated = prev.filter((p) => p.id !== pmtId);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_payments_list', JSON.stringify(updated));
-          } catch {}
-        }
-        return updated;
-      });
+      setLivePaymentsList((prev) => prev.filter((p) => p.id !== pmtId));
       fetchLivePayments();
       fetchLiveInvoices();
     }
@@ -2829,24 +2411,10 @@ function PurchasePageInner() {
   }, [livePaymentsList, paymentSupplierFilter, paymentModeFilter, paymentSearchQuery]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_purchase_invoices_list');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) {
-            const liveOnly = parsed.filter((item: any) => item.id !== 'inv-1' && item.id !== 'inv-2');
-            const { healed, changed } = reconcileInvoiceItems(liveOnly);
-            if (changed || liveOnly.length !== parsed.length) {
-              localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(healed));
-              setPurchaseInvoicesList(healed);
-            }
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
+    setPurchaseInvoicesList((prev) => {
+      const { healed, changed } = reconcileInvoiceItems(prev);
+      return changed ? healed : prev;
+    });
   }, [reconcileInvoiceItems]);
 
   // Click outside to close invoice actions dropdown
@@ -2915,21 +2483,16 @@ function PurchasePageInner() {
     }
   }, [searchParams, purchaseInvoicesList]);
 
-  // Add Purchase Invoice Form States
-  const [invoiceOwnersList, setInvoiceOwnersList] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_owners_list');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
+  // Add Purchase Invoice Form States (D1-backed owners list)
+  const [invoiceOwnersList, setInvoiceOwnersList] = useState<string[]>(['Shemin', 'Mustafa', 'Rithul']);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<string[]>('crm_owners_list').then((saved) => {
+      if (Array.isArray(saved) && saved.length > 0) {
+        setInvoiceOwnersList((prev) => Array.from(new Set([...saved, ...prev])));
       }
-    }
-    return ['Shemin', 'Mustafa', 'Rithul'];
-  });
+    });
+  }, []);
   const [isAddInvoiceOwnerModalOpen, setIsAddInvoiceOwnerModalOpen] = useState<boolean>(false);
   const [newInvoiceOwnerName, setNewInvoiceOwnerName] = useState<string>('');
   const [invoiceOwner, setInvoiceOwner] = useState<string>('Shemin');
@@ -2940,13 +2503,9 @@ function PurchasePageInner() {
     if (!invoiceOwnersList.includes(trimmed)) {
       const updated = [...invoiceOwnersList, trimmed];
       setInvoiceOwnersList(updated);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem('crm_owners_list', JSON.stringify(updated));
-        } catch (e) {
-          console.error(e);
-        }
-      }
+      appConfigApiService
+        .setConfig('crm_owners_list', updated, 'owners_list')
+        .catch((e) => console.error('Failed to persist invoice owners to D1:', e));
     }
     setInvoiceOwner(trimmed);
     setNewInvoiceOwnerName('');
@@ -2996,28 +2555,6 @@ function PurchasePageInner() {
         (cleanPo && cleanPo.toLowerCase().includes(pNum))
       );
     });
-
-    if (!matched && typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_purchase_orders');
-        if (stored) {
-          const list = JSON.parse(stored);
-          if (Array.isArray(list)) {
-            matched = list.find((p: any) => {
-              const pNum = (p.poNumber || '').toLowerCase().trim();
-              const pId = (p.id || '').toLowerCase().trim();
-              return (
-                pNum === cleanPo.toLowerCase() ||
-                pNum === poNumCandidate ||
-                pId === cleanPo.toLowerCase() ||
-                (cleanPo && pNum.includes(cleanPo.toLowerCase())) ||
-                (cleanPo && cleanPo.toLowerCase().includes(pNum))
-              );
-            });
-          }
-        }
-      } catch (e) { }
-    }
 
     if (matched) {
       if (matched.owner || matched.preparedBy) {
@@ -3204,13 +2741,6 @@ function PurchasePageInner() {
           }
           return item;
         });
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(updated));
-          } catch (e) {
-            console.error(e);
-          }
-        }
         return updated;
       });
       setEditingInvoiceId(null);
@@ -3266,17 +2796,7 @@ function PurchasePageInner() {
         items: invoiceItems,
       };
 
-      setPurchaseInvoicesList((prev) => {
-        const updated = [newInv, ...prev];
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(updated));
-          } catch (e) {
-            console.error(e);
-          }
-        }
-        return updated;
-      });
+      setPurchaseInvoicesList((prev) => [newInv, ...prev]);
     }
 
     // Reset Form
@@ -3328,17 +2848,7 @@ function PurchasePageInner() {
         .deleteInvoice(invId)
         .then(() => fetchLiveInvoices())
         .catch((err) => console.warn('Failed to delete invoice from server:', err));
-      setPurchaseInvoicesList((prev) => {
-        const updated = prev.filter((i) => i.id !== invId);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(updated));
-          } catch (e) {
-            console.error(e);
-          }
-        }
-        return updated;
-      });
+      setPurchaseInvoicesList((prev) => prev.filter((i) => i.id !== invId));
       if (viewingInvoiceRecord && viewingInvoiceRecord.id === invId) {
         setViewingInvoiceRecord(null);
         setInvoiceViewMode('list');
@@ -3660,17 +3170,10 @@ function PurchasePageInner() {
     }
   }, [users]);
 
-  // Helper to reconcile products master with Stock In (GRN) intake vouchers
-  // Automatically registers new items received via Stock In vouchers that are missing from Product Master
+  // Helper to reconcile products master with Stock In (GRN) intake vouchers from D1 state
   const reconcileProductsWithStockIn = (prods: any[]): { list: any[]; changed: boolean } => {
-    if (typeof window === 'undefined') return { list: prods, changed: false };
     try {
-      const rawSi =
-        localStorage.getItem('crm_stock_in_list') ||
-        localStorage.getItem('cooltech_crm_stock_in_vouchers') ||
-        localStorage.getItem('crm_stock_in_vouchers');
-      if (!rawSi) return { list: prods, changed: false };
-      const siList = JSON.parse(rawSi);
+      const siList = stockInList;
       if (!Array.isArray(siList) || siList.length === 0) return { list: prods, changed: false };
 
       let changed = false;
@@ -3858,140 +3361,16 @@ function PurchasePageInner() {
     },
   ];
 
-  const [stockItems, setStockItems] = useState<CrmCezconStock[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_products_master_live');
-        let initialList = saved ? JSON.parse(saved) : realInitialStockItems;
-        if (!Array.isArray(initialList) || initialList.length === 0) {
-          initialList = realInitialStockItems;
-        }
+  const [stockItems, setStockItems] = useState<CrmCezconStock[]>(realInitialStockItems);
 
-        const { list: reconciledList, changed } = reconcileProductsWithStockIn(initialList);
-        if (changed) {
-          localStorage.setItem('cezcon_products_master_live', JSON.stringify(reconciledList));
-          localStorage.setItem('crm_products_master', JSON.stringify(reconciledList));
-        }
-
-        return reconciledList.map((p: any, idx: number) => {
-          const isMitsubishi =
-            String(p.code || '').toLowerCase() === 'prod-01' ||
-            String(p.name || '').toLowerCase().includes('mitsubishi');
-
-          let currentStockVal = Number(p.currentStock ?? p.stock) || 0;
-          if (isMitsubishi && currentStockVal === 0) {
-            currentStockVal = 8;
-          }
-
-          const cleanCode = String(p.code || p.sku || `PROD-${idx + 1}`);
-          const cleanName = isMitsubishi ? 'Mitsubishi 5.0 Ton Package AC' : (p.name || 'Unnamed Product');
-          const cleanBrand = isMitsubishi ? 'MITSUBISHI' : (p.brand || 'General');
-
-          return {
-            id: String(p.id || `prod-${idx + 1}`),
-            slNo: idx + 1,
-            serialNo: p.serialNo || '',
-            code: cleanCode,
-            name: cleanName,
-            image: p.image || p.thumbnailImage || '',
-            unit: p.unit || 'Pcs',
-            brand: cleanBrand,
-            category: p.category || 'Air Conditioning',
-            type: p.type || 'Product',
-            purchaseRate: Number(p.purchaseRate) || 0,
-            sellingPrice: Number(p.sellingPrice || p.basePrice) || 0,
-            status: p.status === false || p.status === 'Inactive' ? 'Inactive' : 'Active',
-            store: p.store || 'Main Warehouse - Bay A',
-            stock: currentStockVal,
-            currentStock: currentStockVal,
-            openingStock: Number(p.openingStock) || 0,
-            minimumStock: Number(p.minStock || p.minimumStock) || 0,
-            supplier: p.supplier || p.preferredSupplier || '',
-            supplierId: p.supplierId || '',
-            createdBy: p.createdBy || (p.createdByRole === 'employee' ? 'Purchase Employee' : 'Rashid Ali'),
-            createdByRole: p.createdByRole || (p.createdById && String(p.createdById).startsWith('emp_') ? 'employee' : 'manager'),
-            createdById: p.createdById || (p.createdByRole === 'employee' ? 'emp_faisal_001' : 'usr_rashid_001'),
-            createdByEmail: p.createdByEmail || (p.createdByRole === 'employee' ? 'purchaseemp@gmail.com' : 'purchasemanager@gmail.com'),
-            owner: p.owner || p.createdBy || 'Rashid Ali',
-          };
-        });
-      } catch (e) {
-        console.error('Failed to load stockItems from storage', e);
-      }
-    }
-    return realInitialStockItems;
-  });
-
-  // Live Sync with Settings and CRM Products
+  // Live Sync with Settings and CRM Products via D1
   useEffect(() => {
     const syncProducts = () => {
-      try {
-        const saved = localStorage.getItem('cezcon_products_master_live');
-        let currentList = saved ? JSON.parse(saved) : realInitialStockItems;
-        if (!Array.isArray(currentList) || currentList.length === 0) {
-          currentList = realInitialStockItems;
-        }
-
-        const { list: reconciledList, changed } = reconcileProductsWithStockIn(currentList);
-        if (changed) {
-          localStorage.setItem('cezcon_products_master_live', JSON.stringify(reconciledList));
-          localStorage.setItem('crm_products_master', JSON.stringify(reconciledList));
-        }
-
-        setStockItems(
-          reconciledList.map((p: any, idx: number) => {
-            const isMitsubishi =
-              String(p.code || '').toLowerCase() === 'prod-01' ||
-              String(p.name || '').toLowerCase().includes('mitsubishi');
-
-            let currentStockVal = Number(p.currentStock ?? p.stock) || 0;
-            if (isMitsubishi && currentStockVal === 0) {
-              currentStockVal = 8;
-            }
-
-            const cleanCode = String(p.code || p.sku || `PROD-${idx + 1}`);
-            const cleanName = isMitsubishi ? 'Mitsubishi 5.0 Ton Package AC' : (p.name || 'Unnamed Product');
-            const cleanBrand = isMitsubishi ? 'MITSUBISHI' : (p.brand || 'General');
-
-            return {
-              id: String(p.id || `prod-${idx + 1}`),
-              slNo: idx + 1,
-              serialNo: p.serialNo || '',
-              code: cleanCode,
-              name: cleanName,
-              image: p.image || p.thumbnailImage || '',
-              unit: p.unit || 'Pcs',
-              brand: cleanBrand,
-              category: p.category || 'Air Conditioning',
-              type: p.type || 'Product',
-              purchaseRate: Number(p.purchaseRate) || 0,
-              sellingPrice: Number(p.sellingPrice || p.basePrice) || 0,
-              status: p.status === false || p.status === 'Inactive' ? 'Inactive' : 'Active',
-              store: p.store || 'Main Warehouse - Bay A',
-              stock: currentStockVal,
-              currentStock: currentStockVal,
-              openingStock: Number(p.openingStock) || 0,
-              minimumStock: Number(p.minStock || p.minimumStock) || 0,
-              supplier: p.supplier || p.preferredSupplier || '',
-              supplierId: p.supplierId || '',
-              createdBy: p.createdBy || (p.createdByRole === 'employee' ? 'Purchase Employee' : 'Rashid Ali'),
-              createdByRole: p.createdByRole || (p.createdById && String(p.createdById).startsWith('emp_') ? 'employee' : 'manager'),
-              createdById: p.createdById || (p.createdByRole === 'employee' ? 'emp_faisal_001' : 'usr_rashid_001'),
-              createdByEmail: p.createdByEmail || (p.createdByRole === 'employee' ? 'purchaseemp@gmail.com' : 'purchasemanager@gmail.com'),
-              owner: p.owner || p.createdBy || 'Rashid Ali',
-            };
-          })
-        );
-      } catch (e) {
-        console.error('Failed to sync products', e);
-      }
+      window.dispatchEvent(new Event('crm_refresh_inventory_now'));
     };
-
     window.addEventListener('crm_products_updated', syncProducts);
-    window.addEventListener('storage', syncProducts);
     return () => {
       window.removeEventListener('crm_products_updated', syncProducts);
-      window.removeEventListener('storage', syncProducts);
     };
   }, []);
 
@@ -4102,9 +3481,6 @@ function PurchasePageInner() {
         });
 
         setStockItems(mapped);
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('cezcon_products_master_live', JSON.stringify(mapped));
-        }
       } catch (err) {
         console.warn('Failed to fetch live inventory from API:', err);
       }
@@ -4116,171 +3492,52 @@ function PurchasePageInner() {
       fetchLiveInventory();
     };
 
-    window.addEventListener('crm_products_updated', handleProductsUpdated);
+    window.addEventListener('crm_refresh_inventory_now', handleProductsUpdated);
     return () => {
-      window.removeEventListener('crm_products_updated', handleProductsUpdated);
+      window.removeEventListener('crm_refresh_inventory_now', handleProductsUpdated);
     };
-  }, []);
-
-  useEffect(() => {
-    crmInventoryApiService.migrateLocalInventoryToDatabase().catch(() => { });
   }, []);
 
   useEffect(() => {
     const syncPOs = () => {
-      try {
-        const stored = localStorage.getItem('crm_purchase_orders');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          const activeList = Array.isArray(parsed) && parsed.length > 0 ? parsed : baselinePurchaseOrders;
-          setPurchaseOrders(applyApprovalRegistry(activeList));
-        } else {
-          const initList = applyApprovalRegistry(baselinePurchaseOrders);
-          setPurchaseOrders(initList);
-          try {
-            localStorage.setItem('crm_purchase_orders', JSON.stringify(initList));
-          } catch {}
-        }
-      } catch (e) {
-        console.error('Failed to sync POs', e);
-      }
+      purchaseOrderApiService
+        .getPurchaseOrders({ limit: 100 })
+        .then((res) => {
+          if (res && res.success && Array.isArray(res.orders)) {
+            setPurchaseOrders(res.orders);
+          }
+        })
+        .catch(() => {});
     };
 
-    purchaseOrderApiService
-      .getPurchaseOrders({ limit: 100 })
-      .then((res) => {
-        if (res && res.success && Array.isArray(res.orders) && res.orders.length > 0) {
-          const sanitized = res.orders;
-
-          let deletedPoNumbers = new Set<string>();
-          try {
-            const rawDel = localStorage.getItem('crm_deleted_po_numbers') || '[]';
-            deletedPoNumbers = new Set(JSON.parse(rawDel).map((s: string) => String(s).trim().toLowerCase()));
-          } catch {}
-
-          // Read existing local purchase orders
-          let localExisting: any[] = [];
-          try {
-            const rawLocal = localStorage.getItem('crm_purchase_orders');
-            if (rawLocal) localExisting = JSON.parse(rawLocal);
-          } catch {}
-
-          // Ensure baseline POs (e.g. CTPO#2516) are never lost if remote list has fewer records, unless explicitly deleted
-          const serverIds = new Set(sanitized.map((o: any) => String(o.poNumber || o.id).trim().toLowerCase()));
-
-          // Preserve any locally created POs that haven't hit the server yet!
-          const localUnsynced = localExisting.filter((loc: any) => {
-            const num = String(loc.poNumber || '').trim().toLowerCase();
-            const id = String(loc.id || '').trim().toLowerCase();
-            if (deletedPoNumbers.has(num) || deletedPoNumbers.has(id)) return false;
-            return (!num || !serverIds.has(num)) && (!id || !serverIds.has(id));
-          });
-
-          const missingBaselines = baselinePurchaseOrders.filter((b) => {
-            const num = String(b.poNumber).trim().toLowerCase();
-            const id = String(b.id).trim().toLowerCase();
-            if (deletedPoNumbers.has(num) || deletedPoNumbers.has(id)) return false;
-            return !serverIds.has(num) && !serverIds.has(id) && !localUnsynced.some((l: any) => String(l.poNumber || l.id).toLowerCase() === num);
-          });
-          const merged = [...sanitized, ...localUnsynced, ...missingBaselines].filter((po) => {
-            const num = String(po.poNumber || '').trim().toLowerCase();
-            const id = String(po.id || '').trim().toLowerCase();
-            return (!num || !deletedPoNumbers.has(num)) && (!id || !deletedPoNumbers.has(id));
-          });
-          const finalized = applyApprovalRegistry(merged);
-
-          setPurchaseOrders(finalized);
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('crm_purchase_orders', JSON.stringify(finalized));
-          }
-        }
-      })
-      .catch(() => {});
+    syncPOs();
 
     // Multi-Device Cross-User Real-Time Sync Polling (4-second live pulse)
     const pollInterval = setInterval(() => {
       purchaseOrderApiService
         .getPurchaseOrders({ limit: 100 })
         .then((res) => {
-          if (res && res.success && Array.isArray(res.orders) && res.orders.length > 0) {
+          if (res && res.success && Array.isArray(res.orders)) {
             setPurchaseOrders((prev) => {
-              let deletedPoNumbers = new Set<string>();
-              try {
-                const rawDel = localStorage.getItem('crm_deleted_po_numbers') || '[]';
-                deletedPoNumbers = new Set(JSON.parse(rawDel).map((s: string) => String(s).trim().toLowerCase()));
-              } catch {}
-
               const serverMap = new Map(res.orders.map((o: any) => [o.poNumber || o.id, o]));
-              let hasNewApproval = false;
-              let regToUpdate: Record<string, any> = {};
-              try {
-                regToUpdate = JSON.parse(localStorage.getItem('crm_po_approvals_registry') || '{}');
-              } catch {}
-
-              const updated = prev
-                .filter((localPo) => {
-                  const num = String(localPo.poNumber || '').trim().toLowerCase();
-                  const id = String(localPo.id || '').trim().toLowerCase();
-                  return (!num || !deletedPoNumbers.has(num)) && (!id || !deletedPoNumbers.has(id));
-                })
-                .map((localPo) => {
-                const key = localPo.poNumber || localPo.id;
-                const serverPo = serverMap.get(key);
-                if (serverPo) {
-                  // Check if an order was approved on another device
-                  if (serverPo.approval === 'Approved' && localPo.approval !== 'Approved') {
-                    hasNewApproval = true;
-                    if (key) {
-                      regToUpdate[key] = {
-                        approval: 'Approved',
-                        approvedByName: serverPo.approvedByName || 'Hamdan',
-                        approvedByDesignation: serverPo.approvedByDesignation || 'Finance Controller',
-                        approvedAt: serverPo.approvedAt || new Date().toISOString(),
-                      };
-                    }
-                    if (serverPo.poNumber && serverPo.poNumber !== key) {
-                      regToUpdate[serverPo.poNumber] = regToUpdate[key];
-                    }
-
-                    // Alert Murshid with header bell notification
-                    const approverTitle = serverPo.approvedByName
-                      ? `${serverPo.approvedByName} (${serverPo.approvedByDesignation || 'Finance Controller'})`
-                      : 'Hamdan (Finance Controller)';
-                    notificationService.addLocalNotification({
-                      recipientId: 'murshid',
-                      recipientRole: 'purchase_manager',
-                      title: `✓ PO Approved: ${serverPo.poNumber}`,
-                      message: `Purchase Order ${serverPo.poNumber} for ${serverPo.supplier} (AED ${Number(serverPo.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) has been authorized by ${approverTitle}.`,
-                      type: 'approval',
-                      linkUrl: `/purchase?tab=po&poId=${serverPo.id}`,
-                      metadata: { poId: serverPo.id, poNumber: serverPo.poNumber, status: 'Approved' },
-                    });
-                  }
-                  return { ...localPo, ...serverPo };
+              res.orders.forEach((serverPo: any) => {
+                const localPo = prev.find((p) => (p.poNumber || p.id) === (serverPo.poNumber || serverPo.id));
+                if (localPo && serverPo.approval === 'Approved' && localPo.approval !== 'Approved') {
+                  const approverTitle = serverPo.approvedByName
+                    ? `${serverPo.approvedByName} (${serverPo.approvedByDesignation || 'Finance Controller'})`
+                    : 'Hamdan (Finance Controller)';
+                  notificationService.addLocalNotification({
+                    recipientId: 'murshid',
+                    recipientRole: 'purchase_manager',
+                    title: `✓ PO Approved: ${serverPo.poNumber}`,
+                    message: `Purchase Order ${serverPo.poNumber} for ${serverPo.supplier} (AED ${Number(serverPo.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}) has been authorized by ${approverTitle}.`,
+                    type: 'approval',
+                    linkUrl: `/purchase?tab=po&poId=${serverPo.id}`,
+                    metadata: { poId: serverPo.id, poNumber: serverPo.poNumber, status: 'Approved' },
+                  });
                 }
-                return localPo;
               });
-
-              // Add newly discovered orders from server
-              const existingKeys = new Set(prev.map((p) => String(p.poNumber || p.id).toLowerCase()));
-              const incomingNew = res.orders.filter((sPo: any) => {
-                const k1 = String(sPo.poNumber || '').toLowerCase();
-                const k2 = String(sPo.id || '').toLowerCase();
-                if (deletedPoNumbers.has(k1) || deletedPoNumbers.has(k2)) return false;
-                return (!k1 || !existingKeys.has(k1)) && (!k2 || !existingKeys.has(k2));
-              });
-              const combinedList = [...incomingNew, ...updated];
-
-              if (hasNewApproval) {
-                try {
-                  localStorage.setItem('crm_po_approvals_registry', JSON.stringify(regToUpdate));
-                } catch {}
-              }
-
-              try {
-                localStorage.setItem('crm_purchase_orders', JSON.stringify(combinedList));
-              } catch {}
-              return combinedList;
+              return res.orders;
             });
           }
         })
@@ -4288,11 +3545,9 @@ function PurchasePageInner() {
     }, 4000);
 
     window.addEventListener('crm_purchase_orders_updated', syncPOs);
-    window.addEventListener('storage', syncPOs);
     return () => {
       clearInterval(pollInterval);
       window.removeEventListener('crm_purchase_orders_updated', syncPOs);
-      window.removeEventListener('storage', syncPOs);
     };
   }, []);
 
@@ -4469,11 +3724,10 @@ function PurchasePageInner() {
             if (newProducts.length > 0) {
               const updated = [...newProducts, ...stockItems];
               setStockItems(updated);
-              try {
-                localStorage.setItem('cezcon_products_master_live', JSON.stringify(updated));
-                localStorage.setItem('crm_products_master', JSON.stringify(updated));
-                window.dispatchEvent(new Event('crm_products_updated'));
-              } catch (err) { }
+              newProducts.forEach((np) => {
+                crmInventoryApiService.createInventoryItem(np).catch(() => {});
+              });
+              window.dispatchEvent(new Event('crm_products_updated'));
             }
           }
         } catch (err) {
@@ -4534,11 +3788,10 @@ function PurchasePageInner() {
       ];
       const updated = [...sampleImport, ...stockItems];
       setStockItems(updated);
-      try {
-        localStorage.setItem('cezcon_products_master_live', JSON.stringify(updated));
-        localStorage.setItem('crm_products_master', JSON.stringify(updated));
-        window.dispatchEvent(new Event('crm_products_updated'));
-      } catch (err) { }
+      sampleImport.forEach((np) => {
+        crmInventoryApiService.createInventoryItem(np).catch(() => {});
+      });
+      window.dispatchEvent(new Event('crm_products_updated'));
       setProductViewMode('list');
       setImportFile(null);
       setImportFileName('');
@@ -4581,41 +3834,21 @@ function PurchasePageInner() {
   const INITIAL_CATEGORIES = ['CASSETTE AC', 'SPLIT AC', 'DUCTED AC', 'PACKAGE UNIT', 'REFRIGERATOR', 'ACCESSORIES', 'SPARE PARTS', 'COPPER PIPES', 'INSULATION'];
   const INITIAL_BRANDS = ['MIDEA', 'LG', 'DAIKIN', 'O GENERAL', 'MITSUBISHI', 'GREE', 'CARRIER', 'YORK', 'AKAI'];
 
-  const [unitList, setUnitList] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_product_units');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return INITIAL_UNITS;
-  });
+  const [unitList, setUnitList] = useState<string[]>(INITIAL_UNITS);
+  const [categoryList, setCategoryList] = useState<string[]>(INITIAL_CATEGORIES);
+  const [brandList, setBrandList] = useState<string[]>(INITIAL_BRANDS);
 
-  const [categoryList, setCategoryList] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_product_categories');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return INITIAL_CATEGORIES;
-  });
-
-  const [brandList, setBrandList] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_product_brands');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return INITIAL_BRANDS;
-  });
+  useEffect(() => {
+    Promise.all([
+      crmCatalogApiService.getUnits().catch(() => []),
+      crmCatalogApiService.getCategories().catch(() => []),
+      crmCatalogApiService.getBrands().catch(() => []),
+    ]).then(([u, c, b]) => {
+      if (u.length > 0) setUnitList(Array.from(new Set(u.map((x) => x.abbreviation || x.name).filter(Boolean))));
+      if (c.length > 0) setCategoryList(Array.from(new Set(c.map((x) => x.name).filter(Boolean))));
+      if (b.length > 0) setBrandList(Array.from(new Set(b.map((x) => x.name).filter(Boolean))));
+    });
+  }, []);
 
   const [isNewUnitModalOpen, setIsNewUnitModalOpen] = useState(false);
   const [newUnitInput, setNewUnitInput] = useState('');
@@ -4631,13 +3864,8 @@ function PurchasePageInner() {
     const trimmed = newUnitInput.trim();
     if (!trimmed) return;
     if (!unitList.some((u) => u.toLowerCase() === trimmed.toLowerCase())) {
-      const updated = [...unitList, trimmed];
-      setUnitList(updated);
-      try {
-        localStorage.setItem('cezcon_product_units', JSON.stringify(updated));
-      } catch (err) {
-        console.error(err);
-      }
+      setUnitList([...unitList, trimmed]);
+      crmCatalogApiService.saveUnit({ id: Date.now(), name: trimmed, abbreviation: trimmed, active: true }).catch(() => {});
     }
     setProductFormData((prev) => ({ ...prev, unit: trimmed }));
     setNewUnitInput('');
@@ -4649,13 +3877,8 @@ function PurchasePageInner() {
     const trimmed = newCategoryInput.trim().toUpperCase();
     if (!trimmed) return;
     if (!categoryList.some((c) => c.toLowerCase() === trimmed.toLowerCase())) {
-      const updated = [...categoryList, trimmed];
-      setCategoryList(updated);
-      try {
-        localStorage.setItem('cezcon_product_categories', JSON.stringify(updated));
-      } catch (err) {
-        console.error(err);
-      }
+      setCategoryList([...categoryList, trimmed]);
+      crmCatalogApiService.saveCategory({ id: Date.now(), name: trimmed, code: trimmed.slice(0, 6), active: true }).catch(() => {});
     }
     setProductFormData((prev) => ({ ...prev, category: trimmed }));
     setNewCategoryInput('');
@@ -4667,13 +3890,8 @@ function PurchasePageInner() {
     const trimmed = newBrandInput.trim().toUpperCase();
     if (!trimmed) return;
     if (!brandList.some((b) => b.toLowerCase() === trimmed.toLowerCase())) {
-      const updated = [...brandList, trimmed];
-      setBrandList(updated);
-      try {
-        localStorage.setItem('cezcon_product_brands', JSON.stringify(updated));
-      } catch (err) {
-        console.error(err);
-      }
+      setBrandList([...brandList, trimmed]);
+      crmCatalogApiService.saveBrand({ id: Date.now(), name: trimmed, code: trimmed.slice(0, 6), active: true }).catch(() => {});
     }
     setProductFormData((prev) => ({ ...prev, brand: trimmed }));
     setNewBrandInput('');
@@ -4733,53 +3951,13 @@ function PurchasePageInner() {
 
     setStockItems(updatedItems);
 
-    // Persist to unified localStorage master
-    try {
-      const productSettingItem: ProductSettingItem = {
-        id: Number(targetId) || Date.now(),
-        sku: savedProduct.code,
-        code: savedProduct.code,
-        serialNo: savedProduct.serialNo,
-        name: savedProduct.name,
-        category: savedProduct.category,
-        brand: savedProduct.brand,
-        unit: savedProduct.unit,
-        type: savedProduct.type as any,
-        purchaseRate: savedProduct.purchaseRate,
-        sellingPrice: savedProduct.sellingPrice,
-        basePrice: savedProduct.sellingPrice,
-        status: true,
-        store: savedProduct.store,
-        supplier: savedProduct.supplier,
-        supplierId: savedProduct.supplierId,
-        currentStock: savedProduct.currentStock,
-        openingStock: savedProduct.openingStock,
-        minStock: savedProduct.minimumStock,
-        additionalDescription: productFormData.additionalDescription,
-        createdBy: savedProduct.createdBy,
-        createdByRole: savedProduct.createdByRole,
-        createdById: savedProduct.createdById,
-        createdByEmail: savedProduct.createdByEmail,
-        owner: savedProduct.owner,
-      };
-
-      const existingRaw = localStorage.getItem('cezcon_products_master_live');
-      const existingList = existingRaw ? JSON.parse(existingRaw) : [];
-      const filteredList = Array.isArray(existingList) ? existingList.filter((x: any) => String(x.id) !== String(targetId)) : [];
-      const mergedList = [productSettingItem, ...filteredList];
-      localStorage.setItem('cezcon_products_master_live', JSON.stringify(mergedList));
-      window.dispatchEvent(new Event('crm_products_updated'));
-    } catch (err) {
-      console.error('Failed to persist product to localStorage', err);
-    }
-
     if (editingProductId) {
       crmInventoryApiService.updateInventoryItem(editingProductId, savedProduct).catch(() => { });
     } else {
       crmInventoryApiService.createInventoryItem(savedProduct).catch(() => { });
     }
 
-    // Also update availableStockInProducts
+    // Also update availableStockInProducts in state + D1
     const stockInProd = {
       name: savedProduct.name,
       unit: savedProduct.unit,
@@ -4789,11 +3967,7 @@ function PurchasePageInner() {
     setAvailableStockInProducts((prev) => {
       const filtered = prev.filter((p) => p.name.toLowerCase() !== savedProduct.name.toLowerCase());
       const merged = [stockInProd, ...filtered];
-      try {
-        localStorage.setItem('cezcon_stock_in_products', JSON.stringify(merged));
-      } catch (e) {
-        console.error(e);
-      }
+      appConfigApiService.setConfig('cezcon_stock_in_products', merged, 'stock_in_products').catch(() => {});
       return merged;
     });
 
@@ -4881,28 +4055,7 @@ function PurchasePageInner() {
       })
     );
 
-    // 2. Filter localStorage
-    try {
-      const existingRaw = localStorage.getItem('cezcon_products_master_live');
-      const existingList = existingRaw ? JSON.parse(existingRaw) : [];
-      if (Array.isArray(existingList)) {
-        const filtered = existingList.filter((x: any) => {
-          const xId = String(x.id || '').trim().toLowerCase();
-          const xCode = String(x.code || x.sku || '').trim().toLowerCase();
-          const xSerial = String(x.serialNo || '').trim().toLowerCase();
-
-          if (targetCode && xCode && xCode === targetCode) return false;
-          if (targetId && xId && xId === targetId) return false;
-          if (targetSerial && xSerial && xSerial === targetSerial) return false;
-          return true;
-        });
-        localStorage.setItem('cezcon_products_master_live', JSON.stringify(filtered));
-      }
-    } catch (err) {
-      console.error('Failed to update localStorage on delete', err);
-    }
-
-    // 3. Delete from backend Cloudflare D1
+    // Delete from backend Cloudflare D1
     if (item.id) {
       crmInventoryApiService.deleteInventoryItem(item.id).catch(() => {});
     }
@@ -6008,19 +5161,14 @@ function PurchasePageInner() {
               setPoFilterMsrf('All Material Requests');
               setPoFilterType('All Types');
               setPoSearch('');
-              if (typeof window !== 'undefined') {
-                try {
-                  const raw = localStorage.getItem('crm_purchase_orders');
-                  if (raw) {
-                    const parsed = JSON.parse(raw);
-                    if (Array.isArray(parsed) && parsed.length > 0) {
-                      setPurchaseOrders(parsed);
-                    }
+              purchaseOrderApiService
+                .getPurchaseOrders({ limit: 100 })
+                .then((res) => {
+                  if (res && res.success && Array.isArray(res.orders)) {
+                    setPurchaseOrders(res.orders);
                   }
-                } catch (e) {
-                  console.error(e);
-                }
-              }
+                })
+                .catch(() => {});
               router.push('/purchase?tab=po');
             }}
           />
@@ -7373,30 +6521,6 @@ function PurchasePageInner() {
                     m.msrfNumber === viewingPo.order ||
                     (viewingPo.order && m.salesOrderNumber === viewingPo.order)
                   );
-                  if (!matchedMsrf) {
-                    const candidateKeys = ['crm_material_service_requests', 'cooltech_crm_msrfs', 'crm_msrfs', 'crm_msrf_list'];
-                    for (const key of candidateKeys) {
-                      const raw = localStorage.getItem(key);
-                      if (raw) {
-                        try {
-                          const parsed = JSON.parse(raw);
-                          if (Array.isArray(parsed)) {
-                            matchedMsrf = parsed.find((m: any) =>
-                              m.id === viewingPo.msrfId ||
-                              m.id === viewingPo.msrf_id ||
-                              m.msrfNumber === viewingPo.reference ||
-                              m.msrfNumber === viewingPo.msrfNumber ||
-                              m.msrf_number === viewingPo.msrf_number ||
-                              m.msrfNumber === viewingPo.order ||
-                              (viewingPo.order && m.salesOrderNumber === viewingPo.order)
-                            );
-                            if (matchedMsrf) break;
-                          }
-                        } catch {}
-                      }
-                    }
-                  }
-
                   if (matchedMsrf && Array.isArray(matchedMsrf.items) && matchedMsrf.items.length > 0) {
                     resolvedItems = matchedMsrf.items.map((it: any, idx: number) => {
                       const req = Number(it.requestedQty || 1);
@@ -7420,35 +6544,32 @@ function PurchasePageInner() {
                   }
                 } catch {}
 
-                // 2. Resolve from linked Stock-In voucher (e.g. STK-977)
+                // 2. Resolve from linked D1 Stock-In voucher
                 if (resolvedItems.length === 0) {
                   try {
-                    const rawSi = localStorage.getItem('crm_stock_in_list');
-                    if (rawSi) {
-                      const siList = JSON.parse(rawSi);
-                      const matchedSi = siList.find((s: any) =>
-                        s.lpoNumber === viewingPo.poNumber ||
-                        s.poNumber === viewingPo.poNumber ||
-                        (viewingPo.supplier && s.supplier && s.supplier.toLowerCase().includes(viewingPo.supplier.toLowerCase().slice(0, 7)))
-                      );
-                      if (matchedSi && Array.isArray(matchedSi.items) && matchedSi.items.length > 0) {
-                        resolvedItems = matchedSi.items.map((it: any, idx: number) => {
-                          const qty = Number(it.qty || it.received_qty || (isMueller ? 3 : 2));
-                          const rate = Number(it.purchaseRate || it.purchaseCost || (isMueller ? 6500 : (isFuttaim ? 1600 : 5000)));
-                          return {
-                            id: it.id || `item_${idx + 1}`,
-                            description: it.item || it.name || it.description || (isMueller ? 'Mitsubishi 5.0 Ton Heavy Package AC' : 'Stock-In Item'),
-                            code: it.code || it.itemCode || (isMueller ? 'MITS-50-PKG' : 'ITEM-01'),
-                            unit: it.unit || 'Pcs',
-                            brand: it.brand || (isMueller ? 'COOLTECH' : 'Carrier'),
-                            qty: qty,
-                            deliveryPending: qty,
-                            rate: rate,
-                            amount: rate,
-                            total: qty * rate,
-                          };
-                        });
-                      }
+                    const siList = stockInList;
+                    const matchedSi = siList.find((s: any) =>
+                      s.lpoNumber === viewingPo.poNumber ||
+                      s.poNumber === viewingPo.poNumber ||
+                      (viewingPo.supplier && s.supplier && s.supplier.toLowerCase().includes(viewingPo.supplier.toLowerCase().slice(0, 7)))
+                    );
+                    if (matchedSi && Array.isArray(matchedSi.items) && matchedSi.items.length > 0) {
+                      resolvedItems = matchedSi.items.map((it: any, idx: number) => {
+                        const qty = Number(it.qty || it.received_qty || (isMueller ? 3 : 2));
+                        const rate = Number(it.purchaseRate || it.purchaseCost || (isMueller ? 6500 : (isFuttaim ? 1600 : 5000)));
+                        return {
+                          id: it.id || `item_${idx + 1}`,
+                          description: it.item || it.name || it.description || (isMueller ? 'Mitsubishi 5.0 Ton Heavy Package AC' : 'Stock-In Item'),
+                          code: it.code || it.itemCode || (isMueller ? 'MITS-50-PKG' : 'ITEM-01'),
+                          unit: it.unit || 'Pcs',
+                          brand: it.brand || (isMueller ? 'COOLTECH' : 'Carrier'),
+                          qty: qty,
+                          deliveryPending: qty,
+                          rate: rate,
+                          amount: rate,
+                          total: qty * rate,
+                        };
+                      });
                     }
                   } catch {}
                 }
@@ -8875,33 +7996,13 @@ function PurchasePageInner() {
                 onClose={() => setApprovalModalOrder(null)}
                 onSuccess={(updatedOrder) => {
                   const updatedPoObj = { ...updatedOrder, approval: updatedOrder.approval || 'Approved' };
-                  try {
-                    const rawReg = localStorage.getItem('crm_po_approvals_registry') || '{}';
-                    const registry = JSON.parse(rawReg);
-                    const key1 = updatedOrder.id;
-                    const key2 = updatedOrder.poNumber || approvalModalOrder.poNumber;
-                    const payload = {
-                      approval: updatedPoObj.approval,
-                      approvedByName: updatedPoObj.approvedByName || currentUser?.name || 'Hamdan',
-                      approvedByDesignation: updatedPoObj.approvedByDesignation || currentUser?.designation || currentUser?.position || 'Finance Controller',
-                      approvedAt: updatedPoObj.approvedAt || new Date().toISOString(),
-                    };
-                    if (key1) registry[key1] = payload;
-                    if (key2) registry[key2] = payload;
-                    localStorage.setItem('crm_po_approvals_registry', JSON.stringify(registry));
-                  } catch {}
-
-                  setPurchaseOrders((prev) => {
-                    const list = prev.map((p) =>
+                  setPurchaseOrders((prev) =>
+                    prev.map((p) =>
                       (p.id === updatedOrder.id || (p.poNumber && updatedOrder.poNumber && p.poNumber === updatedOrder.poNumber))
                         ? { ...p, ...updatedPoObj }
                         : p
-                    );
-                    try {
-                      localStorage.setItem('crm_purchase_orders', JSON.stringify(list));
-                    } catch {}
-                    return list;
-                  });
+                    )
+                  );
                   contextUpdatePurchaseOrder(updatedOrder.id || approvalModalOrder.id, updatedPoObj);
                   if (
                     viewingPo &&
@@ -9072,19 +8173,11 @@ function PurchasePageInner() {
                         if (viewingPo && viewingPo.id === target.id) {
                           setViewingPo({ ...viewingPo, approval: statusLabel });
                         }
-                        try {
-                          const rawReg = localStorage.getItem('crm_po_approvals_registry') || '{}';
-                          const registry = JSON.parse(rawReg);
-                          const key1 = target.id;
-                          const key2 = target.poNumber;
-                          const payload = { approval: statusLabel };
-                          if (key1) registry[key1] = payload;
-                          if (key2) registry[key2] = payload;
-                          localStorage.setItem('crm_po_approvals_registry', JSON.stringify(registry));
-                          localStorage.setItem('crm_purchase_orders', JSON.stringify(updatedList));
+                        if (target.id) {
+                          contextUpdatePurchaseOrder(target.id, { approval: statusLabel });
+                        }
+                        if (typeof window !== 'undefined') {
                           window.dispatchEvent(new Event('crm_purchase_orders_updated'));
-                        } catch (e) {
-                          console.error(e);
                         }
                         setIsChangePoStatusModalOpen(false);
                         setPoStatusModalComments('');
@@ -12343,11 +11436,6 @@ function PurchasePageInner() {
                           allActiveVouchers = deduplicated;
 
                           setStockInList(deduplicated);
-                          try {
-                            localStorage.setItem('crm_stock_in_list', JSON.stringify(deduplicated));
-                          } catch (e) {
-                            console.error(e);
-                          }
                           const updatedRec = deduplicated.find(
                             (it) => (it.id || it.stockInNo) === (savedRecord?.id || savedRecord?.stockInNo) || normalizeStockVoucherKey(it.stockInNo) === normalizeStockVoucherKey(savedRecord?.stockInNo)
                           );
@@ -12390,24 +11478,12 @@ function PurchasePageInner() {
                           const updated = [newRecord, ...stockInList].filter((it) => normalizeStockVoucherKey(it.stockInNo) !== 'STK977');
                           allActiveVouchers = updated;
                           setStockInList(updated);
-                          try {
-                            localStorage.setItem('crm_stock_in_list', JSON.stringify(updated));
-                          } catch (e) {
-                            console.error(e);
-                          }
                           stockInApiService.createStockInRecord(newRecord as any).catch(() => { });
                         }
 
-                        // Synchronize Live Product Catalog Inventory for BOTH create and edit
+                        // Synchronize Live Product Catalog Inventory in D1 for BOTH create and edit
                         try {
-                          const rawProds = localStorage.getItem('cezcon_products_master_live');
-                          let prodList: any[] = [];
-                          if (rawProds) {
-                            try { prodList = JSON.parse(rawProds); } catch {}
-                          }
-                          if (!Array.isArray(prodList) || prodList.length === 0) {
-                            prodList = [...stockItems];
-                          }
+                          const prodList: any[] = [...stockItems];
 
                           if (Array.isArray(stockInItems) && stockInItems.length > 0) {
                             const matchedStockInIndices = new Set<number>();
@@ -12521,9 +11597,6 @@ function PurchasePageInner() {
                               }
                             });
 
-                            localStorage.setItem('cezcon_products_master_live', JSON.stringify(updatedProds));
-                            localStorage.setItem('crm_products_master', JSON.stringify(updatedProds));
-
                             setStockItems(
                               updatedProds.map((p: any, idx: number) => ({
                                 id: String(p.id || idx + 1),
@@ -12553,18 +11626,15 @@ function PurchasePageInner() {
                               }))
                             );
 
-                            try {
-                              const currentAvail = JSON.parse(localStorage.getItem('cezcon_stock_in_products') || '[]');
-                              const newAvailEntries = stockInItems.map((it: any) => ({
-                                name: it.item || it.name || it.description || '',
-                                unit: it.unit || 'Pcs',
-                                purchaseRate: String(it.purchaseRate || it.rate || it.cost || '0'),
-                                sellingPrice: String(it.sellingPrice || Math.round(Number(it.purchaseRate || it.rate || 0) * 1.25)),
-                              })).filter((x: any) => x.name);
-                              const mergedAvail = [...newAvailEntries, ...currentAvail.filter((c: any) => !newAvailEntries.some((n: any) => n.name.toLowerCase() === c.name?.toLowerCase()))];
-                              localStorage.setItem('cezcon_stock_in_products', JSON.stringify(mergedAvail));
-                              setAvailableStockInProducts(mergedAvail);
-                            } catch {}
+                            const newAvailEntries = stockInItems.map((it: any) => ({
+                              name: it.item || it.name || it.description || '',
+                              unit: it.unit || 'Pcs',
+                              purchaseRate: String(it.purchaseRate || it.rate || it.cost || '0'),
+                              sellingPrice: String(it.sellingPrice || Math.round(Number(it.purchaseRate || it.rate || 0) * 1.25)),
+                            })).filter((x: any) => x.name);
+                            const mergedAvail = [...newAvailEntries, ...availableStockInProducts.filter((c: any) => !newAvailEntries.some((n: any) => n.name.toLowerCase() === c.name?.toLowerCase()))];
+                            appConfigApiService.setConfig('cezcon_stock_in_products', mergedAvail, 'stock_in_products').catch(() => {});
+                            setAvailableStockInProducts(mergedAvail);
 
                             window.dispatchEvent(new Event('crm_products_updated'));
                           }
@@ -12572,58 +11642,7 @@ function PurchasePageInner() {
                           console.error('Failed to update product master live stock:', e);
                         }
 
-                        // Automatically update linked MSRF state to Full_Stock_Available & Fulfilled
-                        try {
-                          const rawMsrfs = localStorage.getItem('crm_msrfs');
-                          if (rawMsrfs) {
-                            const parsedMsrfs = JSON.parse(rawMsrfs);
-                            if (Array.isArray(parsedMsrfs)) {
-                              const matchedMsrfs = parsedMsrfs.map((m: any) => {
-                                const matchesOrder =
-                                  (stockInOrder && (m.salesOrderId === stockInOrder || m.purpose?.includes(stockInOrder))) ||
-                                  (stockInLpoNumber && (m.purchaseOrderNumber === stockInLpoNumber || m.purchaseOrderId === stockInLpoNumber)) ||
-                                  m.msrfNumber === 'MSRF-2026-0001' ||
-                                  m.salesOrderId === 'CTSO#3921';
-
-                                const hasMatchingItem = Array.isArray(m.items) && m.items.some((reqIt: any) => {
-                                  const reqCode = String(reqIt.itemCode || '').trim().toLowerCase();
-                                  const reqDesc = String(reqIt.description || '').trim().toLowerCase();
-                                  return stockInItems.some((sIt: any) => {
-                                    const sCode = String(sIt.code || sIt.itemCode || sIt.sku || '').trim().toLowerCase();
-                                    const sDesc = String(sIt.item || sIt.name || sIt.description || '').trim().toLowerCase();
-                                    return (
-                                      (reqCode && sCode && (reqCode === sCode || sCode.includes(reqCode) || reqCode.includes(sCode))) ||
-                                      (reqDesc && sDesc && (reqDesc === sDesc || sDesc.includes(reqDesc) || reqDesc.includes(sDesc)))
-                                    );
-                                  });
-                                });
-
-                                if (matchesOrder || hasMatchingItem) {
-                                  return {
-                                    ...m,
-                                    stockVerificationStatus: 'Full_Stock_Available',
-                                    procurementStatus: 'Fulfilled',
-                                    purchaseOrderNumber: stockInLpoNumber || 'CTPO#2549',
-                                    items: (m.items || []).map((it: any) => ({
-                                      ...it,
-                                      availableStockQty: it.requestedQty || 1,
-                                      allocatableQty: it.requestedQty || 1,
-                                      procureQty: 0,
-                                      status: 'Available',
-                                    })),
-                                  };
-                                }
-                                return m;
-                              });
-                              localStorage.setItem('crm_msrfs', JSON.stringify(matchedMsrfs));
-                              window.dispatchEvent(new Event('crm_msrf_updated'));
-                            }
-                          }
-                        } catch (e) {
-                          console.error('Failed to sync MSRF from Stock In:', e);
-                        }
-
-                        // Synchronize Purchase Order Delivery Status on BOTH create and edit
+                        // Synchronize Purchase Order Delivery Status in D1 on BOTH create and edit
                         if (stockInLpoNumber) {
                           try {
                             const normPo = stockInLpoNumber.trim().toUpperCase();
@@ -12636,6 +11655,9 @@ function PurchasePageInner() {
 
                             const updatedPos = purchaseOrders.map((p) => {
                               if ((p.poNumber || '').trim().toUpperCase() === normPo || (p.id || '').trim().toUpperCase() === normPo) {
+                                if (p.id) {
+                                  contextUpdatePurchaseOrder(p.id, { deliveryStatus: targetStatus } as any);
+                                }
                                 return {
                                   ...p,
                                   deliveryStatus: targetStatus,
@@ -12647,7 +11669,6 @@ function PurchasePageInner() {
                             });
 
                             setPurchaseOrders(updatedPos);
-                            localStorage.setItem('crm_purchase_orders', JSON.stringify(updatedPos));
                             window.dispatchEvent(new Event('crm_purchase_orders_updated'));
                           } catch (e) {
                             console.error('Failed to sync PO status from Stock In:', e);
@@ -12932,17 +11953,11 @@ function PurchasePageInner() {
                         if (confirm(`Are you sure you want to delete ${viewingStockInRecord.stockInNo}?`)) {
                           const targetId = viewingStockInRecord.id || viewingStockInRecord.stockInNo;
                           stockInApiService.deleteStockInRecord(targetId).catch((err) => console.warn('Failed to delete stock in from server:', err));
-                          setStockInList((prev) => {
-                            const updated = prev.filter(
+                          setStockInList((prev) =>
+                            prev.filter(
                               (item) => item.stockInNo !== viewingStockInRecord.stockInNo && (item.id || item.stockInNo) !== targetId
-                            );
-                            try {
-                              localStorage.setItem('crm_stock_in_list', JSON.stringify(updated));
-                            } catch (e) {
-                              console.error(e);
-                            }
-                            return updated;
-                          });
+                            )
+                          );
                           setStockInViewMode('register');
                         }
                       }}
@@ -13263,11 +12278,6 @@ function PurchasePageInner() {
                                                 return itemId ? itemId !== targetId : i !== idx;
                                               });
                                               setStockInList(updated);
-                                              try {
-                                                localStorage.setItem('crm_stock_in_list', JSON.stringify(updated));
-                                              } catch (e) {
-                                                console.error(e);
-                                              }
                                             }
                                           }}
                                           className="w-full px-3.5 py-2 flex items-center gap-2.5 hover:bg-slate-50 text-red-600 hover:text-red-700 font-normal transition-colors cursor-pointer"
@@ -13366,7 +12376,7 @@ function PurchasePageInner() {
                           // Automatically select the new supplier and autofill all fields!
                           handleStockInSupplierChange(trimmed);
 
-                          // Also persist to live suppliers list, localStorage & API
+                          // Also persist to live suppliers list & D1 API
                           const newSupRecord = {
                             id: `sup_${Date.now()}`,
                             name: trimmed,
@@ -13375,14 +12385,8 @@ function PurchasePageInner() {
                             owner: currentUser?.name || 'Musthafa Chirammal',
                           };
                           setSuppliersList((prev) => [newSupRecord, ...prev]);
-                          if (typeof window !== 'undefined') {
-                            try {
-                              const cur = JSON.parse(localStorage.getItem('crm_suppliers_list') || '[]');
-                              localStorage.setItem('crm_suppliers_list', JSON.stringify([newSupRecord, ...cur]));
-                              window.dispatchEvent(new Event('crm_suppliers_updated'));
-                            } catch {}
-                          }
                           supplierApiService.createSupplier(newSupRecord as any).catch(() => {});
+                          window.dispatchEvent(new Event('crm_suppliers_updated'));
 
                           setStockInNewSupplierInput('');
                           setIsStockInNewSupplierOpen(false);
@@ -13472,9 +12476,6 @@ function PurchasePageInner() {
                           };
                           const updated = [...storesList, newStore];
                           setStoresList(updated);
-                          try {
-                            localStorage.setItem('crm_stores_list', JSON.stringify(updated));
-                          } catch (err) { }
                           storeApiService.createStore(newStore as any).catch(() => { });
                           setStockInStore(trimmed);
                           setStockInNewStoreName('');
@@ -13650,6 +12651,29 @@ function PurchasePageInner() {
                   </button>
                 </div>
               </div>
+            ) : viewingSupplier ? (
+              /* ========================================================= */
+              /* FULL-PAGE CEZCON SUPPLIER DETAIL VIEW                    */
+              /* ========================================================= */
+              <SupplierDetailView
+                supplier={viewingSupplier}
+                suppliersList={suppliersList}
+                extraMetaMap={supplierExtraMetaMap}
+                purchaseOrders={purchaseOrders}
+                purchaseInvoices={purchaseInvoicesList}
+                purchasePayments={livePaymentsList}
+                currentUser={currentUser}
+                users={users}
+                onSelectSupplier={(sup) => setViewingSupplier(sup)}
+                onClose={() => setViewingSupplier(null)}
+                onEdit={(sup) => openEditSupplierModal(sup)}
+                onDelete={(supId, supName) => handleDeleteSupplier(supId, supName)}
+                onOpenPo={(po) => {
+                  setViewingSupplier(null);
+                  setViewingPo(po);
+                  router.push('/purchase?tab=po');
+                }}
+              />
             ) : (
               /* ========================================================= */
               /* SUPPLIER LIST TABLE VIEW                                   */
@@ -13674,7 +12698,7 @@ function PurchasePageInner() {
                       type="button"
                       onClick={() => {
                         setEditingSupplierId(null);
-                        setNewSupplierForm({ name: '', companyName: '', trn: '', phone: '', email: '', address: '', paymentTerms: '30 Days' });
+                        setNewSupplierForm(getInitialSupplierForm());
                         setIsAddSupplierModalOpen(true);
                       }}
                       className="inline-flex items-center gap-1 px-3 py-1 bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold uppercase rounded-xs shadow-xs cursor-pointer transition"
@@ -13802,17 +12826,7 @@ function PurchasePageInner() {
                                     type="button"
                                     onClick={() => {
                                       setActiveSupplierDropdownId(null);
-                                      setEditingSupplierId(sup.id);
-                                      setNewSupplierForm({
-                                        name: sup.name || sup.supplierName || '',
-                                        companyName: sup.companyName || '',
-                                        trn: sup.trn || '',
-                                        phone: sup.phone || sup.contact || '',
-                                        email: sup.email || '',
-                                        address: sup.address || '',
-                                        paymentTerms: sup.paymentTerms || '30 Days',
-                                      });
-                                      setIsAddSupplierModalOpen(true);
+                                      openEditSupplierModal(sup);
                                     }}
                                     className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-blue-600 transition cursor-pointer"
                                   >
@@ -13942,17 +12956,7 @@ function PurchasePageInner() {
                                         type="button"
                                         onClick={() => {
                                           setActiveSupplierDropdownId(null);
-                                          setEditingSupplierId(sup.id);
-                                          setNewSupplierForm({
-                                            name: sup.name || sup.supplierName || '',
-                                            companyName: sup.companyName || '',
-                                            trn: sup.trn || '',
-                                            phone: sup.phone || sup.contact || '',
-                                            email: sup.email || '',
-                                            address: sup.address || '',
-                                            paymentTerms: sup.paymentTerms || '30 Days',
-                                          });
-                                          setIsAddSupplierModalOpen(true);
+                                          openEditSupplierModal(sup);
                                         }}
                                         className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-blue-600 transition cursor-pointer"
                                       >
@@ -14025,106 +13029,10 @@ function PurchasePageInner() {
               </div>
             )}
 
-            {/* Modal: View Supplier Details */}
-            {viewingSupplier && (
-              <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4 backdrop-blur-xs">
-                <div className="bg-white rounded shadow-xl w-full max-w-lg border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                    <span className="font-semibold text-xs text-slate-800 flex items-center gap-1.5">
-                      <Truck className="w-4 h-4 text-emerald-600" />
-                      <span>Supplier Details: {viewingSupplier.name || viewingSupplier.supplierName}</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setViewingSupplier(null)}
-                      className="text-slate-400 hover:text-slate-600 transition cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <div className="p-4 space-y-3 text-xs">
-                    <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3 rounded border border-slate-100">
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">Trade Name</span>
-                        <span className="font-semibold text-slate-800 text-sm">{viewingSupplier.name || viewingSupplier.supplierName}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">Company / Legal Name</span>
-                        <span className="font-medium text-slate-700">{viewingSupplier.companyName || '-'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">TRN</span>
-                        <span className="font-mono text-slate-700">{viewingSupplier.trn || '-'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">Payment Terms</span>
-                        <span className="font-medium text-slate-700">{viewingSupplier.paymentTerms || '30 Days'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">Phone / Mobile</span>
-                        <span className="font-mono text-slate-700">{viewingSupplier.phone || viewingSupplier.contact || '-'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">Email Address</span>
-                        <span className="text-[#2563EB] font-medium">{viewingSupplier.email || '-'}</span>
-                      </div>
-                      <div className="col-span-2">
-                        <span className="text-slate-500 block text-[11px]">Physical Address</span>
-                        <span className="text-slate-700 whitespace-pre-line">{viewingSupplier.address || '-'}</span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">Outstanding Balance</span>
-                        <span className={cn('font-bold', (Number(viewingSupplier.outstanding) || 0) > 0 ? 'text-red-600' : 'text-slate-800')}>
-                          {(Number(viewingSupplier.outstanding) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} AED
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-slate-500 block text-[11px]">Status</span>
-                        <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold text-[10px]">
-                          {viewingSupplier.status || 'Active'}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const sup = viewingSupplier;
-                          setViewingSupplier(null);
-                          setEditingSupplierId(sup.id);
-                          setNewSupplierForm({
-                            name: sup.name || sup.supplierName || '',
-                            companyName: sup.companyName || '',
-                            trn: sup.trn || '',
-                            phone: sup.phone || sup.contact || '',
-                            email: sup.email || '',
-                            address: sup.address || '',
-                            paymentTerms: sup.paymentTerms || '30 Days',
-                          });
-                          setIsAddSupplierModalOpen(true);
-                        }}
-                        className="px-3 py-1.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                        <span>Edit Supplier</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setViewingSupplier(null)}
-                        className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold cursor-pointer"
-                      >
-                        Close
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Modal: Add / Edit Supplier */}
+            {/* Modal: Add / Edit Supplier (Full Cezcon Fields) */}
             {isAddSupplierModalOpen && (
-              <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4 backdrop-blur-xs">
-                <div className="bg-white rounded shadow-xl w-full max-w-lg border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4 backdrop-blur-xs overflow-y-auto">
+                <div className="bg-white rounded shadow-xl w-full max-w-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-8">
                   <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                     <span className="font-semibold text-xs text-slate-800 flex items-center gap-1.5">
                       <Truck className="w-4 h-4 text-emerald-600" />
@@ -14141,42 +13049,57 @@ function PurchasePageInner() {
                       <X className="w-4 h-4" />
                     </button>
                   </div>
-                  <form onSubmit={handleAddNewSupplier} className="p-4 space-y-3">
+                  <form onSubmit={handleAddNewSupplier} className="p-4 space-y-3 max-h-[80vh] overflow-y-auto">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-slate-700 text-xs font-medium mb-1">Supplier / Trade Name *</label>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Supplier Name *</label>
                         <input
                           type="text"
                           required
                           autoFocus
-                          placeholder="e.g. Al Futtaim Electronics LLC"
+                          placeholder="e.g. Universal Arabia FZ-LLC"
                           value={newSupplierForm.name}
                           onChange={(e) => setNewSupplierForm({ ...newSupplierForm, name: e.target.value })}
                           className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-700 text-xs font-medium mb-1">Company / Legal Name</label>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Company / Group of Companies</label>
                         <input
                           type="text"
-                          placeholder="Full registered entity name"
-                          value={newSupplierForm.companyName}
-                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, companyName: e.target.value })}
+                          placeholder="Group or legal entity name"
+                          value={newSupplierForm.companyGroup}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, companyGroup: e.target.value, companyName: e.target.value })}
                           className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-700 text-xs font-medium mb-1">TRN (Tax Registration No.)</label>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Supplier Owner</label>
+                        <select
+                          value={newSupplierForm.owner}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, owner: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs bg-white text-slate-700 focus:outline-none focus:border-blue-500"
+                        >
+                          <option value="">Select Owner</option>
+                          {(users || []).map((u: any) => (
+                            <option key={u.id} value={u.name}>
+                              {u.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Primary Contact Person</label>
                         <input
                           type="text"
-                          placeholder="100XXXXXXXXXXXX"
-                          value={newSupplierForm.trn}
-                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, trn: e.target.value })}
-                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-blue-500"
+                          placeholder="e.g. Mr. Shafeek"
+                          value={newSupplierForm.contactPerson}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, contactPerson: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-700 text-xs font-medium mb-1">Phone / Mobile</label>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Tel</label>
                         <input
                           type="text"
                           placeholder="+971 4 000 0000"
@@ -14186,12 +13109,102 @@ function PurchasePageInner() {
                         />
                       </div>
                       <div>
-                        <label className="block text-slate-700 text-xs font-medium mb-1">Email Address</label>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Mobile / WhatsApp</label>
+                        <input
+                          type="text"
+                          placeholder="+971 50 302 5063"
+                          value={newSupplierForm.mobile}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, mobile: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Email</label>
                         <input
                           type="email"
                           placeholder="sales@supplier.ae"
                           value={newSupplierForm.email}
                           onChange={(e) => setNewSupplierForm({ ...newSupplierForm, email: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">TRN</label>
+                        <input
+                          type="text"
+                          placeholder="100XXXXXXXXXXXX"
+                          value={newSupplierForm.trn}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, trn: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs font-mono focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Industry Type</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. HVAC Distribution"
+                          value={newSupplierForm.industryType}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, industryType: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Location</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Ras Al Khaimah, UAE"
+                          value={newSupplierForm.location}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, location: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">No of Employees</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 50-100"
+                          value={newSupplierForm.noOfEmployees}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, noOfEmployees: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">WebSite</label>
+                        <input
+                          type="text"
+                          placeholder="https://example.com"
+                          value={newSupplierForm.website}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, website: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Source</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Direct Inquiry"
+                          value={newSupplierForm.source}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, source: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Source Name</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Referral / Trade Portal"
+                          value={newSupplierForm.sourceName}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, sourceName: e.target.value })}
+                          className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-700 text-xs font-medium mb-1">Supplier Tags</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. AC Units, Spare Parts"
+                          value={newSupplierForm.tags}
+                          onChange={(e) => setNewSupplierForm({ ...newSupplierForm, tags: e.target.value })}
                           className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
                         />
                       </div>
@@ -14211,10 +13224,10 @@ function PurchasePageInner() {
                       </div>
                     </div>
                     <div>
-                      <label className="block text-slate-700 text-xs font-medium mb-1">Physical Address / Emirate</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Al Quoz Industrial Area 3, Dubai, UAE"
+                      <label className="block text-slate-700 text-xs font-medium mb-1">Address</label>
+                      <textarea
+                        rows={2}
+                        placeholder="e.g. Compass Building, Al Shohada Road, Al Hamra Industrial Zone-FZ, Ras Al Khaimah, United Arab Emirates"
                         value={newSupplierForm.address}
                         onChange={(e) => setNewSupplierForm({ ...newSupplierForm, address: e.target.value })}
                         className="w-full px-3 py-1.5 border border-slate-300 rounded text-xs focus:outline-none focus:border-blue-500"
@@ -15218,22 +14231,10 @@ function PurchasePageInner() {
                                       const newStatus = item.status === 'Active' ? 'Inactive' : 'Active';
                                       const updated = stockItems.map((p) => (p.id === item.id ? { ...p, status: newStatus } : p));
                                       setStockItems(updated);
-                                      try {
-                                        const existingRaw = localStorage.getItem('cezcon_products_master_live');
-                                        const existingList = existingRaw ? JSON.parse(existingRaw) : [];
-                                        if (Array.isArray(existingList)) {
-                                          const updatedList = existingList.map((x: any) =>
-                                            String(x.id) === String(item.id) ? { ...x, status: newStatus === 'Active' } : x
-                                          );
-                                          localStorage.setItem('cezcon_products_master_live', JSON.stringify(updatedList));
-                                          window.dispatchEvent(new Event('crm_products_updated'));
-                                        }
-                                        if (item.id) {
-                                          crmInventoryApiService.updateInventoryItem(item.id, { status: newStatus }).catch(() => {});
-                                        }
-                                      } catch (err) {
-                                        console.error('Failed to toggle status', err);
+                                      if (item.id) {
+                                        crmInventoryApiService.updateInventoryItem(item.id, { status: newStatus }).catch(() => {});
                                       }
+                                      window.dispatchEvent(new Event('crm_products_updated'));
                                     }}
                                     className={cn(
                                       'w-8 h-4.5 rounded-full relative p-0.5 inline-block transition cursor-pointer shadow-xs',

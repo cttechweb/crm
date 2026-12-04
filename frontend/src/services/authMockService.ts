@@ -7,6 +7,34 @@ import {
   Unsubscribe,
 } from 'firebase/auth';
 import { apiClient, ApiError } from '@/lib/apiClient';
+import { appConfigApiService } from '@/services/extendedApiService';
+import { userApiService } from '@/services/userApiService';
+
+let cachedD1Admins: any[] = [];
+let cachedD1Users: any[] = [];
+
+async function hydrateAuthDirectoryCaches(): Promise<{ admins: any[]; users: any[] }> {
+  try {
+    const [adminsRes, usersRes] = await Promise.allSettled([
+      appConfigApiService.getConfig<any[]>('crm_admin_accounts_list'),
+      userApiService.getUsers(),
+    ]);
+    if (adminsRes.status === 'fulfilled' && Array.isArray(adminsRes.value)) {
+      cachedD1Admins = adminsRes.value;
+    }
+    if (usersRes.status === 'fulfilled' && Array.isArray(usersRes.value?.users)) {
+      cachedD1Users = usersRes.value.users.map((u) => ({
+        ...u,
+        name: u.full_name,
+        avatarImage: u.avatar_image,
+        status: u.is_active === 1 ? 'Active' : 'Inactive',
+      }));
+    }
+  } catch (e) {
+    console.error('Failed to hydrate D1 auth directory:', e);
+  }
+  return { admins: cachedD1Admins, users: cachedD1Users };
+}
 
 /**
  * Enterprise Authentication Service for Cool Tech CRM
@@ -1432,174 +1460,158 @@ export function resolveCrmUserByEmail(
 ): { user: MockAuthUser; redirectUrl: string; isInactive?: boolean } {
   const normalizedEmail = (email || '').trim().toLowerCase();
 
-  // 1. Check dynamically created Admins in localStorage (crm_admin_accounts_list)
-  if (typeof window !== 'undefined') {
-    try {
-      const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-      if (storedAdminsRaw) {
-        const storedAdmins = JSON.parse(storedAdminsRaw);
-        if (Array.isArray(storedAdmins)) {
-          const adminMatch = storedAdmins.find(
-            (a: any) =>
-            (a.email?.trim().toLowerCase() === normalizedEmail ||
-              a.username?.trim().toLowerCase() === normalizedEmail)
-          );
-          if (adminMatch) {
-            if (adminMatch.status === 'Inactive') {
-              return {
-                user: {
-                  id: adminMatch.id || `usr_${Date.now()}`,
-                  name: adminMatch.name,
-                  email: adminMatch.email,
-                  role: 'admin',
-                  organizationId: adminMatch.organizationId || 'org_cool_tech_001',
-                  organizationName: adminMatch.organizationName || 'Cool Technologies LLC',
-                },
-                redirectUrl: '/admin/dashboard',
-                isInactive: true,
-              };
-            }
-            const defaults = resolveDefaultPermissions('Admin', 'admin');
-            const mockUser: MockAuthUser = {
-              id: adminMatch.id || `usr_${Date.now()}`,
-              name: adminMatch.name,
-              email: adminMatch.email,
-              role: 'admin',
-              organizationId: adminMatch.organizationId || 'org_cool_tech_001',
-              organizationName: adminMatch.organizationName || 'Cool Technologies LLC',
-              avatar: adminMatch.avatar,
-              designation: adminMatch.designation || 'Admin',
-              department: 'Administration',
-              profileType: 'Admin',
-              dataScope: 'all',
-              modulePermissions: defaults.modulePermissions,
-              actionPermissions: defaults.actionPermissions,
-              firebaseUid,
-            };
-            return {
-              user: mockUser,
-              redirectUrl: '/admin/dashboard',
-            };
-          }
-        }
+  // 1. Check dynamically created Admins synced from D1
+  if (cachedD1Admins.length > 0) {
+    const adminMatch = cachedD1Admins.find(
+      (a: any) =>
+        a.email?.trim().toLowerCase() === normalizedEmail ||
+        a.username?.trim().toLowerCase() === normalizedEmail
+    );
+    if (adminMatch) {
+      if (adminMatch.status === 'Inactive') {
+        return {
+          user: {
+            id: adminMatch.id || `usr_${Date.now()}`,
+            name: adminMatch.name,
+            email: adminMatch.email,
+            role: 'admin',
+            organizationId: adminMatch.organizationId || 'org_cool_tech_001',
+            organizationName: adminMatch.organizationName || 'Cool Technologies LLC',
+          },
+          redirectUrl: '/admin/dashboard',
+          isInactive: true,
+        };
       }
-    } catch (e) {
-      console.error('Error checking crm_admin_accounts_list:', e);
+      const defaults = resolveDefaultPermissions('Admin', 'admin');
+      const mockUser: MockAuthUser = {
+        id: adminMatch.id || `usr_${Date.now()}`,
+        name: adminMatch.name,
+        email: adminMatch.email,
+        role: 'admin',
+        organizationId: adminMatch.organizationId || 'org_cool_tech_001',
+        organizationName: adminMatch.organizationName || 'Cool Technologies LLC',
+        avatar: adminMatch.avatar,
+        designation: adminMatch.designation || 'Admin',
+        department: 'Administration',
+        profileType: 'Admin',
+        dataScope: 'all',
+        modulePermissions: defaults.modulePermissions,
+        actionPermissions: defaults.actionPermissions,
+        firebaseUid,
+      };
+      return {
+        user: mockUser,
+        redirectUrl: '/admin/dashboard',
+      };
     }
+  }
 
-    // 2. Check dynamically created Users in Settings (cezcon_crm_users_list)
-    try {
-      const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-      if (storedUsersRaw) {
-        const storedUsers = JSON.parse(storedUsersRaw);
-        if (Array.isArray(storedUsers)) {
-          const userByIdentifier = storedUsers.find((u: any) => {
-            const uEmail = u.email ? u.email.trim().toLowerCase() : '';
-            const uUsername = u.username ? u.username.trim().toLowerCase() : '';
-            const uPrefix = uUsername.split('@')[0];
-            return (
-              uEmail === normalizedEmail ||
-              uUsername === normalizedEmail ||
-              uPrefix === normalizedEmail
-            );
-          });
+  // 2. Check dynamically created Users synced from D1
+  if (cachedD1Users.length > 0) {
+    const userByIdentifier = cachedD1Users.find((u: any) => {
+      const uEmail = u.email ? u.email.trim().toLowerCase() : '';
+      const uUsername = u.username ? u.username.trim().toLowerCase() : '';
+      const uPrefix = uUsername.split('@')[0];
+      return (
+        uEmail === normalizedEmail ||
+        uUsername === normalizedEmail ||
+        uPrefix === normalizedEmail
+      );
+    });
 
-          if (userByIdentifier) {
-            const isInactive = userByIdentifier.status === 'Inactive';
-            const isSuper =
-              userByIdentifier.profileType &&
-              (userByIdentifier.profileType.toLowerCase().includes('super') ||
-                userByIdentifier.role === 'super_admin');
-            const isAdm =
-              !isSuper &&
-              (userByIdentifier.isAdmin ||
-                (userByIdentifier.profileType &&
-                  userByIdentifier.profileType.toLowerCase().includes('admin')));
-            const isMgr =
-              !isSuper &&
-              !isAdm &&
-              (userByIdentifier.profileType &&
-                (userByIdentifier.profileType.toLowerCase().includes('manager') ||
-                  userByIdentifier.profileType.toLowerCase().includes('operation') ||
-                  !!userByIdentifier.managerType));
-            const userRole: UserRole = isSuper
-              ? 'super_admin'
-              : isAdm
-                ? 'admin'
-                : isMgr
-                  ? 'manager'
-                  : 'employee';
-            const isPurchaseUser =
-              Boolean(userByIdentifier.designation && String(userByIdentifier.designation).toLowerCase().includes('purchase')) ||
-              Boolean(userByIdentifier.department && String(userByIdentifier.department).toLowerCase().includes('purchase')) ||
-              Boolean(userByIdentifier.managerType && String(userByIdentifier.managerType).toLowerCase().includes('purchase')) ||
-              Boolean(userByIdentifier.employeeType && String(userByIdentifier.employeeType).toLowerCase().includes('purchase')) ||
-              Boolean(userByIdentifier.name && String(userByIdentifier.name).toLowerCase().includes('mustafa'));
+    if (userByIdentifier) {
+      const isInactive = userByIdentifier.status === 'Inactive';
+      const isSuper =
+        userByIdentifier.profileType &&
+        (userByIdentifier.profileType.toLowerCase().includes('super') ||
+          userByIdentifier.role === 'super_admin');
+      const isAdm =
+        !isSuper &&
+        (userByIdentifier.isAdmin ||
+          (userByIdentifier.profileType &&
+            userByIdentifier.profileType.toLowerCase().includes('admin')) ||
+          String(userByIdentifier.role || '').toLowerCase() === 'admin');
+      const isMgr =
+        !isSuper &&
+        !isAdm &&
+        (String(userByIdentifier.role || '').toLowerCase() === 'manager' ||
+          (userByIdentifier.profileType &&
+            (userByIdentifier.profileType.toLowerCase().includes('manager') ||
+              userByIdentifier.profileType.toLowerCase().includes('operation') ||
+              !!userByIdentifier.managerType)));
+      const userRole: UserRole = isSuper
+        ? 'super_admin'
+        : isAdm
+          ? 'admin'
+          : isMgr
+            ? 'manager'
+            : 'employee';
+      const isPurchaseUser =
+        Boolean(userByIdentifier.designation && String(userByIdentifier.designation).toLowerCase().includes('purchase')) ||
+        Boolean(userByIdentifier.department && String(userByIdentifier.department).toLowerCase().includes('purchase')) ||
+        Boolean(userByIdentifier.managerType && String(userByIdentifier.managerType).toLowerCase().includes('purchase')) ||
+        Boolean(userByIdentifier.employeeType && String(userByIdentifier.employeeType).toLowerCase().includes('purchase')) ||
+        Boolean(userByIdentifier.name && String(userByIdentifier.name).toLowerCase().includes('mustafa'));
 
-            const defaults = resolveDefaultPermissions(
-              userByIdentifier.profileType || (isPurchaseUser ? 'Purchase' : 'Sales'),
-              userRole,
-              userByIdentifier.managerType ||
-                userByIdentifier.employeeType ||
-                (isPurchaseUser ? 'Purchase' : undefined)
-            );
+      const defaults = resolveDefaultPermissions(
+        userByIdentifier.profileType || (isPurchaseUser ? 'Purchase' : 'Sales'),
+        userRole,
+        userByIdentifier.managerType ||
+          userByIdentifier.employeeType ||
+          (isPurchaseUser ? 'Purchase' : undefined)
+      );
 
-            const userIdStr = String(userByIdentifier.id || '');
-            const normalizedId =
-              userIdStr.startsWith('usr_') ||
-                userIdStr.startsWith('mgr_') ||
-                userIdStr.startsWith('emp_')
-                ? userIdStr
-                : `usr_${userIdStr}`;
+      const userIdStr = String(userByIdentifier.id || '');
+      const normalizedId =
+        userIdStr.startsWith('usr_') ||
+          userIdStr.startsWith('mgr_') ||
+          userIdStr.startsWith('emp_')
+          ? userIdStr
+          : `usr_${userIdStr}`;
 
-            const mockUser: MockAuthUser = {
-              id: normalizedId,
-              name: userByIdentifier.name,
-              email: userByIdentifier.email || normalizedEmail,
-              role: userRole,
-              organizationId: 'org_cool_tech_001',
-              organizationName: 'Cool Technologies LLC',
-              avatar: userByIdentifier.avatarImage,
-              designation:
-                userByIdentifier.designation ||
-                userByIdentifier.managerType ||
-                userByIdentifier.employeeType ||
-                (isPurchaseUser ? 'Purchase Officer' : userByIdentifier.profileType || 'Team Member'),
-              department:
-                userByIdentifier.department ||
-                (isPurchaseUser ? 'Purchase Department' : userByIdentifier.profileType || 'Sales'),
-              profileType: userByIdentifier.profileType || (isPurchaseUser ? 'Purchase' : 'Sales'),
-              managerType: userByIdentifier.managerType,
-              employeeType: userByIdentifier.employeeType,
-              managerId:
-                userByIdentifier.managerId ||
-                userByIdentifier.assignedManagerId ||
-                userByIdentifier.reportingManagerId ||
-                null,
-              dataScope: userByIdentifier.dataScope || defaults.dataScope,
-              modulePermissions:
-                userByIdentifier.modulePermissions || defaults.modulePermissions,
-              actionPermissions:
-                userByIdentifier.actionPermissions || defaults.actionPermissions,
-              firebaseUid,
-            };
+      const mockUser: MockAuthUser = {
+        id: normalizedId,
+        name: userByIdentifier.name,
+        email: userByIdentifier.email || normalizedEmail,
+        role: userRole,
+        organizationId: 'org_cool_tech_001',
+        organizationName: 'Cool Technologies LLC',
+        avatar: userByIdentifier.avatarImage,
+        designation:
+          userByIdentifier.designation ||
+          userByIdentifier.managerType ||
+          userByIdentifier.employeeType ||
+          (isPurchaseUser ? 'Purchase Officer' : userByIdentifier.profileType || 'Team Member'),
+        department:
+          userByIdentifier.department ||
+          (isPurchaseUser ? 'Purchase Department' : userByIdentifier.profileType || 'Sales'),
+        profileType: userByIdentifier.profileType || (isPurchaseUser ? 'Purchase' : 'Sales'),
+        managerType: userByIdentifier.managerType,
+        employeeType: userByIdentifier.employeeType,
+        managerId:
+          userByIdentifier.managerId ||
+          userByIdentifier.assignedManagerId ||
+          userByIdentifier.reportingManagerId ||
+          null,
+        dataScope: userByIdentifier.dataScope || defaults.dataScope,
+        modulePermissions:
+          userByIdentifier.modulePermissions || defaults.modulePermissions,
+        actionPermissions:
+          userByIdentifier.actionPermissions || defaults.actionPermissions,
+        firebaseUid,
+      };
 
-            return {
-              user: mockUser,
-              redirectUrl: isSuper
-                ? '/dashboard'
-                : isAdm
-                  ? '/admin/dashboard'
-                  : isMgr
-                    ? '/manager/dashboard'
-                    : '/worker/dashboard',
-              isInactive,
-            };
-          }
-        }
-      }
-    } catch (e) {
-      console.error('Error checking cezcon_crm_users_list:', e);
+      return {
+        user: mockUser,
+        redirectUrl: isSuper
+          ? '/dashboard'
+          : isAdm
+            ? '/admin/dashboard'
+            : isMgr
+              ? '/manager/dashboard'
+              : '/worker/dashboard',
+        isInactive,
+      };
     }
   }
 
@@ -1740,20 +1752,14 @@ async function fetchBackendUserProfile(
       const perms = resolveDefaultPermissions(profileType, normalizedRole);
 
       let localAvatar: string | undefined = undefined;
-      if (typeof window !== 'undefined') {
-        try {
-          const stored = localStorage.getItem('cezcon_crm_users_list');
-          if (stored) {
-            const users = JSON.parse(stored);
-            const matched = users.find((usr: any) =>
-              (usr.email && usr.email.toLowerCase() === (u.email || '').toLowerCase()) ||
-              (usr.id && (usr.id === u.id || `usr_${usr.id}` === u.id))
-            );
-            if (matched?.avatarImage || matched?.avatar) {
-              localAvatar = matched.avatarImage || matched.avatar;
-            }
-          }
-        } catch {}
+      if (cachedD1Users.length > 0) {
+        const matched = cachedD1Users.find((usr: any) =>
+          (usr.email && usr.email.toLowerCase() === (u.email || '').toLowerCase()) ||
+          (usr.id && (usr.id === u.id || `usr_${usr.id}` === u.id))
+        );
+        if (matched?.avatarImage || matched?.avatar) {
+          localAvatar = matched.avatarImage || matched.avatar;
+        }
       }
 
       const verifiedUser: MockAuthUser = {
@@ -1952,156 +1958,149 @@ export const authMockService = {
       };
     }
 
-    // 2. Check dynamically created users in localStorage (cezcon_crm_users_list)
+    // 2. Check dynamically created users and admins from Cloudflare D1
     if (typeof window !== 'undefined') {
       try {
-        const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-        if (storedUsersRaw) {
-          const storedUsers = JSON.parse(storedUsersRaw);
-          if (Array.isArray(storedUsers)) {
-            const matchedUser = storedUsers.find((u: any) => {
-              const uEmail = (u.email || '').trim().toLowerCase();
-              const uUsername = (u.username || '').trim().toLowerCase();
-              const uPrefix = uUsername.split('@')[0];
-              return (
-                uEmail === normalizedEmail ||
-                uUsername === normalizedEmail ||
-                uPrefix === normalizedEmail
-              );
-            });
+        const { users: storedUsers, admins: storedAdmins } = await hydrateAuthDirectoryCaches();
+        if (Array.isArray(storedUsers) && storedUsers.length > 0) {
+          const matchedUser = storedUsers.find((u: any) => {
+            const uEmail = (u.email || '').trim().toLowerCase();
+            const uUsername = (u.username || '').trim().toLowerCase();
+            const uPrefix = uUsername.split('@')[0];
+            return (
+              uEmail === normalizedEmail ||
+              uUsername === normalizedEmail ||
+              uPrefix === normalizedEmail
+            );
+          });
 
-            if (matchedUser) {
-              if (matchedUser.status === 'Inactive') {
-                return {
-                  success: false,
-                  error: 'This account has been deactivated. Please contact your Super Admin.',
-                };
-              }
-              const storedPwd = (matchedUser.password || '').trim();
-              const targetEmail = (matchedUser.email || (matchedUser.username?.includes('@') ? matchedUser.username : '') || trimmedEmail).trim().toLowerCase();
-              let serverUserResult: { user: MockAuthUser; redirectUrl: string } | null = null;
-              let realFbUid: string | null = matchedUser.firebaseUid || null;
-
-              if (storedPwd) {
-                if (storedPwd !== trimmedPassword) {
-                  return {
-                    success: false,
-                    error: 'Invalid email or password. Please check your credentials.',
-                  };
-                }
-              } else {
-                try {
-                  const cred = await signInWithEmailAndPassword(auth, targetEmail, trimmedPassword);
-                  if (cred.user) {
-                    realFbUid = cred.user.uid;
-                    serverUserResult = await fetchBackendUserProfile(cred.user);
-                  }
-                } catch (fbErr) {
-                  return {
-                    success: false,
-                    error: 'Invalid email or password. Please check your credentials.',
-                  };
-                }
-              }
-
-              const resolved = resolveCrmUserByEmail(targetEmail, realFbUid || undefined);
-              const isServerVerified = Boolean(serverUserResult);
-              const finalUser: MockAuthUser = serverUserResult
-                ? serverUserResult.user
-                : { ...resolved.user, isServerVerified: false };
-              const finalRedirectUrl = serverUserResult?.redirectUrl || resolved.redirectUrl;
-
-              const sessionData = {
-                authenticated: true,
-                user: finalUser,
-                role: finalUser.role,
-                firebaseUid: realFbUid || `crm_${resolved.user.id}`,
-                isServerVerified,
-                rememberMe,
-                timestamp: Date.now(),
-              };
-              localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+          if (matchedUser) {
+            if (matchedUser.status === 'Inactive') {
               return {
-                success: true,
-                user: finalUser,
-                redirectUrl: finalRedirectUrl,
+                success: false,
+                error: 'This account has been deactivated. Please contact your Super Admin.',
               };
             }
+            const storedPwd = (matchedUser.password || '').trim();
+            const targetEmail = (matchedUser.email || (matchedUser.username?.includes('@') ? matchedUser.username : '') || trimmedEmail).trim().toLowerCase();
+            let serverUserResult: { user: MockAuthUser; redirectUrl: string } | null = null;
+            let realFbUid: string | null = matchedUser.firebaseUid || null;
+
+            if (storedPwd) {
+              if (storedPwd !== trimmedPassword) {
+                return {
+                  success: false,
+                  error: 'Invalid email or password. Please check your credentials.',
+                };
+              }
+            } else {
+              try {
+                const cred = await signInWithEmailAndPassword(auth, targetEmail, trimmedPassword);
+                if (cred.user) {
+                  realFbUid = cred.user.uid;
+                  serverUserResult = await fetchBackendUserProfile(cred.user);
+                }
+              } catch (fbErr) {
+                return {
+                  success: false,
+                  error: 'Invalid email or password. Please check your credentials.',
+                };
+              }
+            }
+
+            const resolved = resolveCrmUserByEmail(targetEmail, realFbUid || undefined);
+            const isServerVerified = Boolean(serverUserResult);
+            const finalUser: MockAuthUser = serverUserResult
+              ? serverUserResult.user
+              : { ...resolved.user, isServerVerified: false };
+            const finalRedirectUrl = serverUserResult?.redirectUrl || resolved.redirectUrl;
+
+            const sessionData = {
+              authenticated: true,
+              user: finalUser,
+              role: finalUser.role,
+              firebaseUid: realFbUid || `crm_${resolved.user.id}`,
+              isServerVerified,
+              rememberMe,
+              timestamp: Date.now(),
+            };
+            localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+            return {
+              success: true,
+              user: finalUser,
+              redirectUrl: finalRedirectUrl,
+            };
           }
         }
 
-        // Check crm_admin_accounts_list
-        const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-        if (storedAdminsRaw) {
-          const storedAdmins = JSON.parse(storedAdminsRaw);
-          if (Array.isArray(storedAdmins)) {
-            const matchedAdmin = storedAdmins.find((a: any) => {
-              const aEmail = (a.email || '').trim().toLowerCase();
-              const aUsername = (a.username || '').trim().toLowerCase();
-              return aEmail === normalizedEmail || aUsername === normalizedEmail;
-            });
+        // Check crm_admin_accounts_list from D1 app_configs
+        if (Array.isArray(storedAdmins) && storedAdmins.length > 0) {
+          const matchedAdmin = storedAdmins.find((a: any) => {
+            const aEmail = (a.email || '').trim().toLowerCase();
+            const aUsername = (a.username || '').trim().toLowerCase();
+            return aEmail === normalizedEmail || aUsername === normalizedEmail;
+          });
 
-            if (matchedAdmin) {
-              if (matchedAdmin.status === 'Inactive') {
-                return {
-                  success: false,
-                  error: 'This account has been deactivated. Please contact your Super Admin.',
-                };
-              }
-              const storedPwd = (matchedAdmin.password || '').trim();
-              const targetEmail = (matchedAdmin.email || (matchedAdmin.username?.includes('@') ? matchedAdmin.username : '') || trimmedEmail).trim().toLowerCase();
-              let serverUserResult: { user: MockAuthUser; redirectUrl: string } | null = null;
-              let realFbUid: string | null = null;
-
-              if (storedPwd) {
-                if (storedPwd !== trimmedPassword) {
-                  return {
-                    success: false,
-                    error: 'Invalid email or password. Please check your credentials.',
-                  };
-                }
-              } else {
-                try {
-                  const cred = await signInWithEmailAndPassword(auth, targetEmail, trimmedPassword);
-                  if (cred.user) {
-                    realFbUid = cred.user.uid;
-                    serverUserResult = await fetchBackendUserProfile(cred.user);
-                  }
-                } catch (fbErr) {
-                  return {
-                    success: false,
-                    error: 'Invalid email or password. Please check your credentials.',
-                  };
-                }
-              }
-
-              const resolved = resolveCrmUserByEmail(targetEmail, realFbUid || undefined);
-              const isServerVerified = Boolean(serverUserResult);
-              const finalUser: MockAuthUser = serverUserResult
-                ? serverUserResult.user
-                : { ...resolved.user, isServerVerified: false };
-              const finalRedirectUrl = serverUserResult?.redirectUrl || resolved.redirectUrl;
-
-              const sessionData = {
-                authenticated: true,
-                user: finalUser,
-                role: finalUser.role,
-                firebaseUid: realFbUid || `crm_${resolved.user.id}`,
-                isServerVerified,
-                rememberMe,
-                timestamp: Date.now(),
-              };
-              localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+          if (matchedAdmin) {
+            if (matchedAdmin.status === 'Inactive') {
               return {
-                success: true,
-                user: finalUser,
-                redirectUrl: finalRedirectUrl,
+                success: false,
+                error: 'This account has been deactivated. Please contact your Super Admin.',
               };
             }
+            const storedPwd = (matchedAdmin.password || '').trim();
+            const targetEmail = (matchedAdmin.email || (matchedAdmin.username?.includes('@') ? matchedAdmin.username : '') || trimmedEmail).trim().toLowerCase();
+            let serverUserResult: { user: MockAuthUser; redirectUrl: string } | null = null;
+            let realFbUid: string | null = null;
+
+            if (storedPwd) {
+              if (storedPwd !== trimmedPassword) {
+                return {
+                  success: false,
+                  error: 'Invalid email or password. Please check your credentials.',
+                };
+              }
+            } else {
+              try {
+                const cred = await signInWithEmailAndPassword(auth, targetEmail, trimmedPassword);
+                if (cred.user) {
+                  realFbUid = cred.user.uid;
+                  serverUserResult = await fetchBackendUserProfile(cred.user);
+                }
+              } catch (fbErr) {
+                return {
+                  success: false,
+                  error: 'Invalid email or password. Please check your credentials.',
+                };
+              }
+            }
+
+            const resolved = resolveCrmUserByEmail(targetEmail, realFbUid || undefined);
+            const isServerVerified = Boolean(serverUserResult);
+            const finalUser: MockAuthUser = serverUserResult
+              ? serverUserResult.user
+              : { ...resolved.user, isServerVerified: false };
+            const finalRedirectUrl = serverUserResult?.redirectUrl || resolved.redirectUrl;
+
+            const sessionData = {
+              authenticated: true,
+              user: finalUser,
+              role: finalUser.role,
+              firebaseUid: realFbUid || `crm_${resolved.user.id}`,
+              isServerVerified,
+              rememberMe,
+              timestamp: Date.now(),
+            };
+            localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+            return {
+              success: true,
+              user: finalUser,
+              redirectUrl: finalRedirectUrl,
+            };
           }
         }
       } catch (storageErr) {
-        console.error('Error checking local storage auth:', storageErr);
+        console.error('Error checking D1 auth directory:', storageErr);
       }
     }
 
@@ -2225,20 +2224,14 @@ export const authMockService = {
         if (!u.avatar && (u as any).avatarImage) {
           u.avatar = (u as any).avatarImage;
         }
-        if (!u.avatar && typeof window !== 'undefined') {
-          try {
-            const stored = localStorage.getItem('cezcon_crm_users_list');
-            if (stored) {
-              const users = JSON.parse(stored);
-              const matched = users.find((usr: any) =>
-                (usr.email && usr.email.toLowerCase() === (u.email || '').toLowerCase()) ||
-                (usr.id && (usr.id === u.id || `usr_${usr.id}` === u.id))
-              );
-              if (matched?.avatarImage || matched?.avatar) {
-                u.avatar = matched.avatarImage || matched.avatar;
-              }
-            }
-          } catch {}
+        if (!u.avatar && cachedD1Users.length > 0) {
+          const matched = cachedD1Users.find((usr: any) =>
+            (usr.email && usr.email.toLowerCase() === (u.email || '').toLowerCase()) ||
+            (usr.id && (usr.id === u.id || `usr_${usr.id}` === u.id))
+          );
+          if (matched?.avatarImage || matched?.avatar) {
+            u.avatar = matched.avatarImage || matched.avatar;
+          }
         }
         if (!u.position) {
           const r = String(u.role || '').toLowerCase();

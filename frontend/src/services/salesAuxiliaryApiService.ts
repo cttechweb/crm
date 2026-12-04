@@ -354,44 +354,7 @@ export const proformaApiService = {
     count: number;
     error?: string;
   }> {
-    if (typeof window === 'undefined') {
-      return { migrated: false, count: 0 };
-    }
-
-    try {
-      const isAlreadyMigrated = localStorage.getItem('crm_proforma_invoices_migrated');
-      if (isAlreadyMigrated === 'true') {
-        return { migrated: false, count: 0 };
-      }
-
-      const raw = localStorage.getItem('crm_proforma_invoices');
-      if (!raw) {
-        localStorage.setItem('crm_proforma_invoices_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-
-      let localProformas: CrmProformaInvoice[] = [];
-      try {
-        localProformas = JSON.parse(raw);
-      } catch {
-        return { migrated: false, count: 0, error: 'Failed to parse local proforma invoices' };
-      }
-
-      if (!Array.isArray(localProformas) || localProformas.length === 0) {
-        localStorage.setItem('crm_proforma_invoices_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-
-      const res = await this.syncBatchProformas(localProformas);
-      if (res.success) {
-        localStorage.setItem('crm_proforma_invoices_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0, error: 'Sync endpoint returned unsuccessful' };
-    } catch (e: any) {
-      console.warn('[proformaApiService] Local storage proforma invoices migration error:', e);
-      return { migrated: false, count: 0, error: e?.message || 'Unknown migration error' };
-    }
+    return { migrated: false, count: 0 };
   },
 };
 
@@ -496,44 +459,7 @@ export const receiptApiService = {
     count: number;
     error?: string;
   }> {
-    if (typeof window === 'undefined') {
-      return { migrated: false, count: 0 };
-    }
-
-    try {
-      const isAlreadyMigrated = localStorage.getItem('crm_receipts_migrated');
-      if (isAlreadyMigrated === 'true') {
-        return { migrated: false, count: 0 };
-      }
-
-      const raw = localStorage.getItem('crm_receipts_data');
-      if (!raw) {
-        localStorage.setItem('crm_receipts_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-
-      let localReceipts: CrmReceipt[] = [];
-      try {
-        localReceipts = JSON.parse(raw);
-      } catch {
-        return { migrated: false, count: 0, error: 'Failed to parse local receipts' };
-      }
-
-      if (!Array.isArray(localReceipts) || localReceipts.length === 0) {
-        localStorage.setItem('crm_receipts_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-
-      const res = await this.syncBatchReceipts(localReceipts);
-      if (res.success) {
-        localStorage.setItem('crm_receipts_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0, error: 'Sync endpoint returned unsuccessful' };
-    } catch (e: any) {
-      console.warn('[receiptApiService] Local storage receipts migration error:', e);
-      return { migrated: false, count: 0, error: e?.message || 'Unknown migration error' };
-    }
+    return { migrated: false, count: 0 };
   },
 };
 
@@ -638,43 +564,6 @@ export const deliveryNoteApiService = {
     count: number;
     error?: string;
   }> {
-    if (typeof window === 'undefined') {
-      return { migrated: false, count: 0 };
-    }
-
-    try {
-      const isAlreadyMigrated = localStorage.getItem('crm_delivery_notes_migrated');
-      if (isAlreadyMigrated === 'true') {
-        return { migrated: false, count: 0 };
-      }
-
-      const raw = localStorage.getItem('crm_delivery_notes_data');
-      if (!raw) {
-        localStorage.setItem('crm_delivery_notes_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-
-      let localDeliveryNotes: CrmDeliveryNote[] = [];
-      try {
-        localDeliveryNotes = JSON.parse(raw);
-      } catch {
-        return { migrated: false, count: 0, error: 'Failed to parse local delivery notes' };
-      }
-
-      if (!Array.isArray(localDeliveryNotes) || localDeliveryNotes.length === 0) {
-        localStorage.setItem('crm_delivery_notes_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-
-      const res = await this.syncBatchDeliveryNotes(localDeliveryNotes);
-      if (res.success) {
-        localStorage.setItem('crm_delivery_notes_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0, error: 'Sync endpoint returned unsuccessful' };
-    } catch (e: any) {
-      console.warn('[deliveryNoteApiService] Local storage delivery notes migration error:', e);
-      return { migrated: false, count: 0, error: e?.message || 'Unknown migration error' };
-    }
+    return { migrated: false, count: 0 };
   },
 };

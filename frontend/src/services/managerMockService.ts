@@ -6,6 +6,8 @@ import {
   ActivityItem,
   PerformanceMetric,
 } from '@/types/manager';
+import { appConfigApiService } from '@/services/extendedApiService';
+import { taskApiService } from '@/services/taskApiService';
 
 const INITIAL_TECHNICIANS: TechnicianWorkload[] = [
   {
@@ -83,10 +85,9 @@ const INITIAL_ACTIVITIES: ActivityItem[] = [];
 
 export const managerMockService = {
   async getTechnicians(): Promise<TechnicianWorkload[]> {
-    if (typeof window === 'undefined') return INITIAL_TECHNICIANS;
     try {
-      const saved = localStorage.getItem('crm_manager_technicians');
-      if (saved) return JSON.parse(saved);
+      const saved = await appConfigApiService.getConfig<TechnicianWorkload[]>('crm_manager_technicians');
+      if (Array.isArray(saved) && saved.length > 0) return saved;
     } catch (e) {
       console.error(e);
     }
@@ -94,10 +95,9 @@ export const managerMockService = {
   },
 
   async getTasks(): Promise<ManagerTask[]> {
-    if (typeof window === 'undefined') return INITIAL_TASKS;
     try {
-      const saved = localStorage.getItem('crm_manager_tasks');
-      if (saved) return JSON.parse(saved);
+      const saved = await appConfigApiService.getConfig<ManagerTask[]>('crm_manager_tasks');
+      if (Array.isArray(saved)) return saved;
     } catch (e) {
       console.error(e);
     }
@@ -111,12 +111,16 @@ export const managerMockService = {
       id: `TSK-${Math.floor(1000 + Math.random() * 9000)}`,
     };
     const updated = [newTask, ...tasks];
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('crm_manager_tasks', JSON.stringify(updated));
-      } catch (e) {
-        console.error(e);
-      }
+    try {
+      await taskApiService.createTask({
+        title: (task as any).title || newTask.id,
+        description: (task as any).description || '',
+        priority: (task as any).priority || 'Medium',
+        status: 'Pending',
+      } as any);
+      await appConfigApiService.setConfig('crm_manager_tasks', updated, 'manager');
+    } catch (e) {
+      console.error(e);
     }
     return newTask;
   },

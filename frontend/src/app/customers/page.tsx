@@ -59,6 +59,7 @@ import { Button } from '@/components/ui/Button';
 import { authMockService, MockAuthUser } from '@/services/authMockService';
 import { canAccessCustomer } from '@/services/crmDataScopeService';
 import { CrmCustomer } from '@/types/enterprise-crm';
+import { appConfigApiService } from '@/services/extendedApiService';
 import { cn, formatCurrency } from '@/lib/utils';
 import { validateCustomerPhone } from '@/lib/phoneValidation';
 
@@ -432,13 +433,7 @@ function CustomersContent() {
     const isPurchMgr = mgrType.includes('purchase') || mgrId.includes('2');
     const isOpsMgr = mgrType.includes('operation') || mgrId.includes('4');
 
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) { }
-    }
+    const allCrmUsers: any[] = users || [];
 
     const team = allCrmUsers.filter((u) => {
       const uMgr = String(u.managerId || u.reportingManagerId || '').toLowerCase();
@@ -561,15 +556,13 @@ function CustomersContent() {
       company?: string;
       isPrimary?: boolean;
     }>
-  >(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_custom_contacts');
-        if (saved) return JSON.parse(saved);
-      } catch {}
-    }
-    return [];
-  });
+  >([]);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<any[]>('cezcon_custom_contacts').then((saved) => {
+      if (Array.isArray(saved)) setCustomContacts(saved);
+    });
+  }, []);
 
   // Dynamically aggregate all live contacts across customers, leads, and custom entries
   const existingContactsList = useMemo(() => {
@@ -738,58 +731,14 @@ function CustomersContent() {
       return matchedUser.avatar;
     }
 
-    // 2. Direct read from localStorage (cezcon_crm_users_list)
-    if (typeof window !== 'undefined') {
-      try {
-        const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-        if (storedUsersRaw) {
-          const parsed = JSON.parse(storedUsersRaw);
-          if (Array.isArray(parsed)) {
-            const found = parsed.find(
-              (u: any) =>
-                (u.name && u.name.trim().toLowerCase() === clean) ||
-                (u.username && u.username.trim().toLowerCase() === clean) ||
-                (u.email && u.email.trim().toLowerCase() === clean)
-            );
-            if (found && (found.avatarImage || found.avatarUrl || found.avatar)) {
-              return found.avatarImage || found.avatarUrl || found.avatar;
-            }
-          }
-        }
-
-        // 3. Check crm_admin_accounts_list
-        const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-        if (storedAdminsRaw) {
-          const parsedAdmins = JSON.parse(storedAdminsRaw);
-          if (Array.isArray(parsedAdmins)) {
-            const foundAdmin = parsedAdmins.find(
-              (a: any) =>
-                (a.name && a.name.trim().toLowerCase() === clean) ||
-                (a.email && a.email.trim().toLowerCase() === clean)
-            );
-            if (foundAdmin && (foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage)) {
-              return foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage;
-            }
-          }
-        }
-
-        // 4. Check cool_crm_auth
-        const authRaw = localStorage.getItem('cool_crm_auth');
-        if (authRaw) {
-          const authUser = JSON.parse(authRaw);
-          if (
-            authUser &&
-            (authUser.name?.trim().toLowerCase() === clean || authUser.email?.trim().toLowerCase() === clean)
-          ) {
-            if (authUser.avatar || authUser.avatarImage) {
-              return authUser.avatar || authUser.avatarImage;
-            }
-          }
-        }
-      } catch (e) {
-        console.error('getEmployeePhoto error:', e);
-      }
+    if (
+      currentUser &&
+      (currentUser.name?.trim().toLowerCase() === clean || currentUser.email?.trim().toLowerCase() === clean) &&
+      (currentUser.avatar || (currentUser as any).avatarImage)
+    ) {
+      return currentUser.avatar || (currentUser as any).avatarImage;
     }
+
     return null;
   };
 
@@ -926,13 +875,7 @@ function CustomersContent() {
   const query = (search || globalSearch || '').trim().toLowerCase();
 
   const filteredCustomers = useMemo(() => {
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) { }
-    }
+    const allCrmUsers: any[] = users || [];
 
     return effectiveCustomers.filter((cust) => {
       // 🛡️ Centralized Role Hierarchy & Department Scope Enforcement
@@ -1067,14 +1010,18 @@ function CustomersContent() {
         ? `${formData.phoneCode} ${formData.phone.trim()}`
         : '+971 50 000 0000';
 
-    const resolvedOwner = formData.owner || currentUser?.name || '';
-    const newCust: Partial<CrmCustomer> = {
+    const resolvedOwner = formData.owner || currentUser?.name || users[0]?.name || '';
+    const matchedOwner = users.find((u) => u.name === resolvedOwner);
+    const newCust: Partial<CrmCustomer> & { ownerId?: string } = {
       customerName: formData.customerName.trim().toUpperCase(),
+      companyName: formData.customerName.trim(),
       contactPerson: fullContactName,
       salutation: formData.contactSalutation,
       phone: fullPhone,
+      mobile: formData.personalMobile?.trim() ? `${personalMobileCode} ${formData.personalMobile.trim()}` : undefined,
       email: formData.contactEmail.trim() || formData.email.trim() || 'contact@client.ae',
       owner: resolvedOwner,
+      ownerId: matchedOwner?.id,
       // createdBy stamps the actual logged-in user so OWN-scope employees always see their records
       createdBy: currentUser?.name || resolvedOwner,
       status: formData.status,
@@ -1083,6 +1030,7 @@ function CustomersContent() {
       industryType: formData.industryType,
       keyCustomer: formData.keyCustomer === 'Yes',
       source: formData.source,
+      sourceName: formData.sourceName,
       campaign: formData.campaign,
       tags: formData.tags ? formData.tags.split(',').map((t) => t.trim()) : [],
       address: formData.contactAddress || formData.address,
@@ -1237,7 +1185,7 @@ function CustomersContent() {
                   <label className="sm:w-36 text-xs font-medium text-slate-700 shrink-0">Customer Owner</label>
                   <div className="flex-1">
                     <select
-                      value={formData.owner || 'Nafal'}
+                      value={formData.owner || currentUser?.name || users[0]?.name || ''}
                       onChange={(e) => setFormData({ ...formData, owner: e.target.value })}
                       className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-blue-500"
                     >
@@ -4204,11 +4152,9 @@ function CustomersContent() {
 
                 setCustomContacts((prev) => {
                   const updated = [...prev, newContact];
-                  if (typeof window !== 'undefined') {
-                    try {
-                      localStorage.setItem('cezcon_custom_contacts', JSON.stringify(updated));
-                    } catch {}
-                  }
+                  appConfigApiService
+                    .setConfig('cezcon_custom_contacts', updated, 'custom_contacts')
+                    .catch(() => {});
                   return updated;
                 });
                 setFormData((prev) => ({

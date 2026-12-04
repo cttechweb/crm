@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { Modal } from '@/components/ui/Modal';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 export interface CezconContact {
   id: string;
@@ -59,7 +60,7 @@ export interface CezconContact {
 const STORAGE_KEY = 'crm_contacts_data';
 
 export function CezconContactModule() {
-  const { customers, users } = useEnterpriseCrm();
+  const { customers, users, addCustomer } = useEnterpriseCrm();
 
   const [contacts, setContacts] = useState<CezconContact[]>([]);
   const [loading, setLoading] = useState(true);
@@ -135,21 +136,12 @@ export function CezconContactModule() {
     comments: '',
   });
 
-  // Load Contacts with live Customers synchronization
-  const loadContacts = () => {
+  // Load Contacts from D1 + live Customers synchronization
+  const loadContacts = async () => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      const parsedContacts: CezconContact[] = stored ? JSON.parse(stored) : [];
-
-      // Read live customers
-      let liveCustomers: any[] = [];
-      try {
-        const custRaw = localStorage.getItem('crm_customers_data');
-        if (custRaw) liveCustomers = JSON.parse(custRaw);
-      } catch (e) { }
-      if (!Array.isArray(liveCustomers) || liveCustomers.length === 0) {
-        liveCustomers = customers;
-      }
+      const saved = await appConfigApiService.getConfig<CezconContact[]>(STORAGE_KEY);
+      const parsedContacts: CezconContact[] = Array.isArray(saved) ? saved : [];
+      const liveCustomers: any[] = Array.isArray(customers) ? customers : [];
 
       const contactMap = new Map<string, CezconContact>();
 
@@ -213,25 +205,23 @@ export function CezconContactModule() {
     window.addEventListener('crm_contacts_updated', loadContacts);
     window.addEventListener('crm_customers_updated', loadContacts);
     window.addEventListener('crm_data_updated', loadContacts);
-    window.addEventListener('storage', loadContacts);
     return () => {
       window.removeEventListener('crm_contacts_updated', loadContacts);
       window.removeEventListener('crm_customers_updated', loadContacts);
       window.removeEventListener('crm_data_updated', loadContacts);
-      window.removeEventListener('storage', loadContacts);
     };
   }, [customers]);
 
-  // Save Contacts helper
+  // Save Contacts helper (D1-backed)
   const persistContacts = (updated: CezconContact[]) => {
     setContacts(updated);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_contacts_updated'));
-      window.dispatchEvent(new Event('crm_data_updated'));
-    } catch (e) {
-      console.error('Error saving contacts:', e);
-    }
+    appConfigApiService
+      .setConfig(STORAGE_KEY, updated, 'contacts')
+      .then(() => {
+        window.dispatchEvent(new Event('crm_contacts_updated'));
+        window.dispatchEvent(new Event('crm_data_updated'));
+      })
+      .catch((e) => console.error('Error saving contacts to D1:', e));
   };
 
   // Dynamic lists from database
@@ -388,40 +378,25 @@ export function CezconContactModule() {
     const updated = [newContact, ...contacts];
     persistContacts(updated);
 
-    // Auto-sync customer to crm_customers_data
-    try {
-      const custRaw = localStorage.getItem('crm_customers_data');
-      let currentCusts: any[] = custRaw ? JSON.parse(custRaw) : [];
-      if (!Array.isArray(currentCusts)) currentCusts = [];
-      const exists = currentCusts.some(
-        (c) => (c.customerName || c.companyName || '').trim().toLowerCase() === newContact.customerName.toLowerCase()
-      );
-      if (!exists) {
-        currentCusts.unshift({
-          id: `cust_${Date.now()}`,
-          slNo: currentCusts.length + 1,
-          customerName: newContact.customerName,
-          companyName: newContact.customerName,
-          contactPerson: newContact.name,
-          salutation: newContact.salutation,
-          phone: newContact.mobile,
-          mobile: newContact.mobile,
-          email: newContact.email,
-          owner: newContact.ownerName,
-          status: newContact.status,
-          type: 'Customer',
-          date: new Date().toISOString().split('T')[0],
-          createdDate: new Date().toISOString().split('T')[0],
-          companyGroup: newContact.department || 'Commercial Engineering',
-          totalDeals: 0,
-          totalSpend: 0,
-          lastActivity: 'Recent',
-        });
-        localStorage.setItem('crm_customers_data', JSON.stringify(currentCusts));
-        window.dispatchEvent(new Event('crm_customers_updated'));
-      }
-    } catch (err) {
-      console.error('Error syncing customer from contact:', err);
+    // Auto-sync customer to D1 via context addCustomer
+    const exists = (customers || []).some(
+      (c) => (c.customerName || c.companyName || '').trim().toLowerCase() === newContact.customerName.toLowerCase()
+    );
+    if (!exists && addCustomer) {
+      addCustomer({
+        customerName: newContact.customerName,
+        companyName: newContact.customerName,
+        contactPerson: newContact.name,
+        salutation: newContact.salutation,
+        phone: newContact.mobile,
+        email: newContact.email,
+        owner: newContact.ownerName,
+        status: (newContact.status || 'Active') as any,
+        companyGroup: newContact.department || 'Commercial Engineering',
+        totalDeals: 0,
+        totalSpend: 0,
+        lastActivity: 'Recent',
+      } as any);
     }
 
     setIsAddModalOpen(false);

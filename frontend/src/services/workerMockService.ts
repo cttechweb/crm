@@ -10,12 +10,75 @@ import {
 import { authMockService, MockAuthUser } from '@/services/authMockService';
 import { workerApiService } from '@/services/workerApiService';
 import { taskApiService } from '@/services/taskApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 const INITIAL_WORKER_TASKS: WorkerTask[] = [];
-
 const INITIAL_MATERIAL_REQUESTS: WorkerMaterialRequest[] = [];
-
 const INITIAL_TIMESHEET: WorkerTimesheetEntry[] = [];
+
+let memTasks: WorkerTask[] = [...INITIAL_WORKER_TASKS];
+let memRequests: WorkerMaterialRequest[] = [...INITIAL_MATERIAL_REQUESTS];
+let memTimesheet: WorkerTimesheetEntry[] = [...INITIAL_TIMESHEET];
+let memAttendance: WorkerShiftAttendance = {
+  isClockedIn: false,
+  clockInTime: '',
+  activeDurationSeconds: 0,
+  currentLocation: 'Downtown Dubai Depot & Field Unit',
+  todayDate: new Date().toLocaleDateString('en-GB'),
+  breakDurationMinutes: 0,
+};
+const memProfiles = new Map<string, WorkerProfileData>();
+let backendHydrated = false;
+
+function mapBackendTaskToWorkerTask(t: any): WorkerTask {
+  return {
+    id: t.id,
+    taskNumber: t.id,
+    title: t.taskDetails || t.title || `Task #${t.id}`,
+    serviceType: t.taskType || 'Service Order',
+    priority: (t.priority === 'Urgent' ? 'Urgent' : t.priority === 'High' ? 'High' : 'Normal') as any,
+    status: (t.status === 'In Progress' ? 'In Progress' : t.status === 'Accepted' ? 'Accepted' : t.status === 'Completed' ? 'Completed' : 'Pending') as any,
+    clientName: t.customer || t.taskUnder || 'Client Facility',
+    clientCompany: t.customer || t.taskUnder || 'Client Facility',
+    clientPhone: t.workerContact || '+971 50 123 4567',
+    clientEmail: 'service@cooltechuae.com',
+    address: t.location || t.siteLocation || t.description || 'Job Site Location',
+    cityArea: t.department || 'Operations Desk',
+    scheduledDate: t.dueDate || 'Today',
+    scheduledTime: t.dueTime || '04:00 PM',
+    assignedTime: t.createdAt || 'Today',
+    estimatedHours: 2.0,
+    assignedManager: t.assignedBy || t.createdBy || 'Manager',
+    department: t.department || 'Operations Desk',
+    description: t.description || t.taskDetails || '',
+    checklist: t.checklist || [],
+    partsUsed: t.partsUsed || [],
+  };
+}
+
+function triggerWorkerHydration() {
+  if (typeof window === 'undefined' || backendHydrated) return;
+  backendHydrated = true;
+  Promise.allSettled([
+    taskApiService.getTasks(),
+    workerApiService.getAttendance(),
+    workerApiService.getMaterialRequests(),
+    workerApiService.getTimesheets(),
+  ]).then(([tasksRes, attRes, reqRes, tsRes]) => {
+    if (tasksRes.status === 'fulfilled' && Array.isArray(tasksRes.value)) {
+      memTasks = tasksRes.value.map(mapBackendTaskToWorkerTask);
+    }
+    if (attRes.status === 'fulfilled' && attRes.value) {
+      memAttendance = { ...memAttendance, ...attRes.value };
+    }
+    if (reqRes.status === 'fulfilled' && Array.isArray(reqRes.value)) {
+      memRequests = reqRes.value as WorkerMaterialRequest[];
+    }
+    if (tsRes.status === 'fulfilled' && Array.isArray(tsRes.value)) {
+      memTimesheet = tsRes.value as WorkerTimesheetEntry[];
+    }
+  }).catch(() => {});
+}
 
 export const WORKER_PROFILE_DEFAULT: WorkerProfileData = {
   id: 'usr_worker_001',
@@ -46,44 +109,8 @@ export const WORKER_PROFILE_DEFAULT: WorkerProfileData = {
 export const workerMockService = {
   // ── TASKS ──
   getTasks(): WorkerTask[] {
-    if (typeof window === 'undefined') return INITIAL_WORKER_TASKS;
-    try {
-      const crmTasksRaw = localStorage.getItem('crm_tasks_data');
-      if (crmTasksRaw) {
-        const parsed = JSON.parse(crmTasksRaw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((t: any) => ({
-            id: t.id,
-            taskNumber: t.id,
-            title: t.taskDetails || t.title || `Task #${t.id}`,
-            serviceType: t.taskType || 'Service Order',
-            priority: (t.priority === 'Urgent' ? 'Urgent' : t.priority === 'High' ? 'High' : 'Normal') as any,
-            status: (t.status === 'In Progress' ? 'In Progress' : t.status === 'Accepted' ? 'Accepted' : t.status === 'Completed' ? 'Completed' : 'Pending') as any,
-            clientName: t.customer || t.taskUnder || 'Client Facility',
-            clientCompany: t.customer || t.taskUnder || 'Client Facility',
-            clientPhone: t.workerContact || '+971 50 123 4567',
-            clientEmail: 'service@cooltechuae.com',
-            address: t.location || t.siteLocation || t.description || 'Job Site Location',
-            cityArea: t.department || 'Operations Desk',
-            scheduledDate: t.dueDate || 'Today',
-            scheduledTime: t.dueTime || '04:00 PM',
-            assignedTime: t.createdAt || 'Today',
-            estimatedHours: 2.0,
-            assignedManager: t.assignedBy || t.createdBy || 'Manager',
-            department: t.department || 'Operations Desk',
-            description: t.description || t.taskDetails || '',
-            checklist: t.checklist || [],
-            partsUsed: t.partsUsed || [],
-            assignedWorkerName: t.assignedEmployee || t.assignee?.name || 'Assigned Employee',
-          }));
-        }
-      }
-      const stored = localStorage.getItem('cool_worker_tasks');
-      if (stored) return JSON.parse(stored);
-      return INITIAL_WORKER_TASKS;
-    } catch {
-      return INITIAL_WORKER_TASKS;
-    }
+    triggerWorkerHydration();
+    return memTasks;
   },
 
   getTaskById(id: string): WorkerTask | undefined {
@@ -92,51 +119,45 @@ export const workerMockService = {
   },
 
   updateTaskStatus(taskId: string, newStatus: WorkerTaskStatus, notes?: string): WorkerTask | null {
-    const tasks = this.getTasks();
-    const idx = tasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
+    const idx = memTasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
     if (idx === -1) return null;
 
-    tasks[idx].status = newStatus;
+    memTasks[idx].status = newStatus;
     if (notes !== undefined) {
-      tasks[idx].technicianNotes = notes;
-    }
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_tasks', JSON.stringify(tasks));
+      memTasks[idx].technicianNotes = notes;
     }
     taskApiService.updateTaskStatus(taskId, { status: newStatus as any, notes }).catch(() => {});
-    return tasks[idx];
+    return memTasks[idx];
   },
 
   updateTaskChecklist(taskId: string, checklistItemId: string, completed: boolean): WorkerTask | null {
-    const tasks = this.getTasks();
-    const idx = tasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
+    const idx = memTasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
     if (idx === -1) return null;
 
-    tasks[idx].checklist = tasks[idx].checklist.map((item) =>
+    memTasks[idx].checklist = memTasks[idx].checklist.map((item) =>
       item.id === checklistItemId ? { ...item, completed } : item
     );
-
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_tasks', JSON.stringify(tasks));
-    }
-    return tasks[idx];
+    appConfigApiService.setConfig(`cool_worker_task_meta_${taskId}`, {
+      checklist: memTasks[idx].checklist,
+      partsUsed: memTasks[idx].partsUsed,
+    }, 'worker').catch(() => {});
+    return memTasks[idx];
   },
 
   addPartUsed(taskId: string, part: { partCode: string; partName: string; quantity: number; unitCost: number }): WorkerTask | null {
-    const tasks = this.getTasks();
-    const idx = tasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
+    const idx = memTasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
     if (idx === -1) return null;
 
     const newPart = {
       id: `p_${Date.now()}`,
       ...part,
     };
-    tasks[idx].partsUsed.push(newPart);
-
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_tasks', JSON.stringify(tasks));
-    }
-    return tasks[idx];
+    memTasks[idx].partsUsed.push(newPart);
+    appConfigApiService.setConfig(`cool_worker_task_meta_${taskId}`, {
+      checklist: memTasks[idx].checklist,
+      partsUsed: memTasks[idx].partsUsed,
+    }, 'worker').catch(() => {});
+    return memTasks[idx];
   },
 
   completeTaskWithSignOff(
@@ -149,21 +170,17 @@ export const workerMockService = {
       actualHoursSpent?: number;
     }
   ): WorkerTask | null {
-    const tasks = this.getTasks();
-    const idx = tasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
+    const idx = memTasks.findIndex((t) => t.id === taskId || t.taskNumber === taskId);
     if (idx === -1) return null;
 
-    tasks[idx].status = 'Completed';
-    tasks[idx].customerSignedBy = data.customerSignedBy;
-    tasks[idx].customerSignature = data.customerSignature;
-    tasks[idx].technicianNotes = data.notes;
-    tasks[idx].rating = data.rating || 5;
-    tasks[idx].actualHoursSpent = data.actualHoursSpent || tasks[idx].estimatedHours;
-    tasks[idx].signedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
+    memTasks[idx].status = 'Completed';
+    memTasks[idx].customerSignedBy = data.customerSignedBy;
+    memTasks[idx].customerSignature = data.customerSignature;
+    memTasks[idx].technicianNotes = data.notes;
+    memTasks[idx].rating = data.rating || 5;
+    memTasks[idx].actualHoursSpent = data.actualHoursSpent || memTasks[idx].estimatedHours;
+    memTasks[idx].signedAt = new Date().toISOString().replace('T', ' ').slice(0, 16);
 
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_tasks', JSON.stringify(tasks));
-    }
     taskApiService.updateTaskStatus(taskId, {
       status: 'Completed',
       notes: data.notes,
@@ -171,28 +188,13 @@ export const workerMockService = {
       customerSignedBy: data.customerSignedBy,
       rating: data.rating,
     }).catch(() => {});
-    return tasks[idx];
+    return memTasks[idx];
   },
 
   // ── ATTENDANCE & LIVE CLOCK-IN ──
   getAttendance(): WorkerShiftAttendance {
-    const defaultAttendance: WorkerShiftAttendance = {
-      isClockedIn: true,
-      clockInTime: '08:00 AM',
-      activeDurationSeconds: 14400, // 4 hours
-      currentLocation: 'Downtown Dubai Depot & Field Unit',
-      todayDate: new Date().toLocaleDateString('en-GB'),
-      breakDurationMinutes: 15,
-    };
-    if (typeof window === 'undefined') return defaultAttendance;
-    try {
-      const stored = localStorage.getItem('cool_worker_attendance');
-      if (stored) return JSON.parse(stored);
-      localStorage.setItem('cool_worker_attendance', JSON.stringify(defaultAttendance));
-      return defaultAttendance;
-    } catch {
-      return defaultAttendance;
-    }
+    triggerWorkerHydration();
+    return memAttendance;
   },
 
   toggleClockIn(): WorkerShiftAttendance {
@@ -207,9 +209,7 @@ export const workerMockService = {
       clockOutTime: current.isClockedIn ? timeStr : undefined,
     };
 
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_attendance', JSON.stringify(updated));
-    }
+    memAttendance = updated;
     if (updated.isClockedIn) {
       workerApiService.clockIn(current.currentLocation).catch(() => {});
     } else {
@@ -220,19 +220,11 @@ export const workerMockService = {
 
   // ── MATERIAL REQUESTS ──
   getMaterialRequests(): WorkerMaterialRequest[] {
-    if (typeof window === 'undefined') return INITIAL_MATERIAL_REQUESTS;
-    try {
-      const stored = localStorage.getItem('cool_worker_requests');
-      if (stored) return JSON.parse(stored);
-      localStorage.setItem('cool_worker_requests', JSON.stringify(INITIAL_MATERIAL_REQUESTS));
-      return INITIAL_MATERIAL_REQUESTS;
-    } catch {
-      return INITIAL_MATERIAL_REQUESTS;
-    }
+    triggerWorkerHydration();
+    return memRequests;
   },
 
   createMaterialRequest(request: Omit<WorkerMaterialRequest, 'id' | 'requestNumber' | 'requestedAt' | 'status'>): WorkerMaterialRequest {
-    const requests = this.getMaterialRequests();
     const newReq: WorkerMaterialRequest = {
       id: `req_${Date.now()}`,
       requestNumber: `REQ-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -241,47 +233,30 @@ export const workerMockService = {
       ...request,
     };
 
-    requests.unshift(newReq);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_requests', JSON.stringify(requests));
-    }
+    memRequests = [newReq, ...memRequests];
     workerApiService.createMaterialRequest(request).catch(() => {});
     return newReq;
   },
 
   // ── TIMESHEET ──
   getTimesheet(): WorkerTimesheetEntry[] {
-    if (typeof window === 'undefined') return INITIAL_TIMESHEET;
-    try {
-      const stored = localStorage.getItem('cool_worker_timesheet');
-      if (stored) return JSON.parse(stored);
-      localStorage.setItem('cool_worker_timesheet', JSON.stringify(INITIAL_TIMESHEET));
-      return INITIAL_TIMESHEET;
-    } catch {
-      return INITIAL_TIMESHEET;
-    }
+    triggerWorkerHydration();
+    return memTimesheet;
   },
 
   addTimesheetEntry(entry: Omit<WorkerTimesheetEntry, 'id' | 'status'>): WorkerTimesheetEntry {
-    const entries = this.getTimesheet();
     const newEntry: WorkerTimesheetEntry = {
       id: `ts_${Date.now()}`,
       status: 'Submitted',
       ...entry,
     };
-    entries.unshift(newEntry);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_timesheet', JSON.stringify(entries));
-    }
+    memTimesheet = [newEntry, ...memTimesheet];
     workerApiService.addTimesheetEntry(entry).catch(() => {});
     return newEntry;
   },
 
   deleteTimesheetEntry(id: string): void {
-    const entries = this.getTimesheet().filter((e) => e.id !== id);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('cool_worker_timesheet', JSON.stringify(entries));
-    }
+    memTimesheet = memTimesheet.filter((e) => e.id !== id);
   },
 
   // ── PROFILE ──
@@ -315,32 +290,31 @@ export const workerMockService = {
       },
     };
 
-    if (typeof window === 'undefined') return defaultData;
-
-    try {
-      const key = `cool_worker_profile_${userId}`;
-      const stored = localStorage.getItem(key);
-      if (stored) {
-        const parsed: WorkerProfileData = JSON.parse(stored);
-        if (authUser?.name) parsed.name = authUser.name;
-        if (authUser?.email) parsed.email = authUser.email;
-        if (authUser?.designation) parsed.skillLevel = authUser.designation;
-        if (authUser?.department) parsed.department = authUser.department;
-        return parsed;
-      }
-      localStorage.setItem(key, JSON.stringify(defaultData));
-      return defaultData;
-    } catch {
-      return defaultData;
+    const cached = memProfiles.get(userId);
+    if (cached) {
+      if (authUser?.name) cached.name = authUser.name;
+      if (authUser?.email) cached.email = authUser.email;
+      if (authUser?.designation) cached.skillLevel = authUser.designation;
+      if (authUser?.department) cached.department = authUser.department;
+      return cached;
     }
+
+    memProfiles.set(userId, defaultData);
+    if (typeof window !== 'undefined') {
+      appConfigApiService.getConfig<WorkerProfileData>(`cool_worker_profile_${userId}`).then((remote) => {
+        if (remote) memProfiles.set(userId, { ...defaultData, ...remote });
+      }).catch(() => {});
+    }
+    return defaultData;
   },
 
   updateProfile(updates: Partial<WorkerProfileData>, userId?: string): WorkerProfileData {
     const current = this.getProfile();
     const id = userId || current.id || 'default_worker';
     const updated: WorkerProfileData = { ...current, ...updates };
+    memProfiles.set(id, updated);
     if (typeof window !== 'undefined') {
-      localStorage.setItem(`cool_worker_profile_${id}`, JSON.stringify(updated));
+      appConfigApiService.setConfig(`cool_worker_profile_${id}`, updated, 'worker').catch(() => {});
     }
     return updated;
   },

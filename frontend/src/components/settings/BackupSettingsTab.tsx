@@ -4,43 +4,49 @@ import React, { useState } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Database, Download, Upload, CheckCircle, RefreshCw } from 'lucide-react';
+import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
+import { userApiService } from '@/services/userApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 export function BackupSettingsTab() {
+  const { leads, customers, salesOpportunities, tasks, salesOrders, invoices } = useEnterpriseCrm();
   const [isExporting, setIsExporting] = useState(false);
   const [exportSuccess, setExportSuccess] = useState(false);
 
-  const handleExportData = () => {
+  const handleExportData = async () => {
     setIsExporting(true);
-    setTimeout(() => {
-      try {
-        const backupPayload = {
-          timestamp: new Date().toISOString(),
-          users: localStorage.getItem('cezcon_crm_users_list') || '[]',
-          profiles: localStorage.getItem('cezcon_crm_profiles_list') || '[]',
-          leads: localStorage.getItem('crm_leads_data') || '[]',
-          customers: localStorage.getItem('crm_customers_data') || '[]',
-          opportunities: localStorage.getItem('crm_opportunities_data') || '[]',
-          tasks: localStorage.getItem('crm_tasks_data') || '[]',
-          orders: localStorage.getItem('crm_orders_data') || '[]',
-          invoices: localStorage.getItem('crm_invoices_data') || '[]',
-        };
+    try {
+      const [usersRes, profiles] = await Promise.all([
+        userApiService.getUsers().catch(() => ({ users: [] })),
+        appConfigApiService.getConfig('cezcon_crm_profiles_list').catch(() => []),
+      ]);
+      const backupPayload = {
+        timestamp: new Date().toISOString(),
+        users: usersRes?.users || [],
+        profiles: profiles || [],
+        leads,
+        customers,
+        opportunities: salesOpportunities,
+        tasks,
+        orders: salesOrders,
+        invoices,
+      };
 
-        const blob = new Blob([JSON.stringify(backupPayload, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `cezcon_crm_backup_${new Date().toISOString().split('T')[0]}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
+      const blob = new Blob([JSON.stringify(backupPayload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `cezcon_crm_backup_${new Date().toISOString().split('T')[0]}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
 
-        setIsExporting(false);
-        setExportSuccess(true);
-        setTimeout(() => setExportSuccess(false), 3000);
-      } catch (e) {
-        console.error(e);
-        setIsExporting(false);
-      }
-    }, 600);
+      setExportSuccess(true);
+      setTimeout(() => setExportSuccess(false), 3000);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { CrmLead, LeadRating, LeadStatus } from '@/types/enterprise-crm';
+import { appConfigApiService } from '@/services/extendedApiService';
 import { cn } from '@/lib/utils';
 import { DatePicker } from '@/components/ui/DatePicker';
 
@@ -44,42 +45,6 @@ export default function EditLeadPage({ params }: PageProps) {
       return matchedUser.avatar;
     }
 
-    if (typeof window !== 'undefined') {
-      try {
-        const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-        if (storedUsersRaw) {
-          const parsed = JSON.parse(storedUsersRaw);
-          if (Array.isArray(parsed)) {
-            const found = parsed.find(
-              (u: any) =>
-                (u.name && u.name.trim().toLowerCase() === clean) ||
-                (u.username && u.username.trim().toLowerCase() === clean) ||
-                (u.email && u.email.trim().toLowerCase() === clean)
-            );
-            if (found && (found.avatarImage || found.avatarUrl || found.avatar)) {
-              return found.avatarImage || found.avatarUrl || found.avatar;
-            }
-          }
-        }
-
-        const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-        if (storedAdminsRaw) {
-          const parsedAdmins = JSON.parse(storedAdminsRaw);
-          if (Array.isArray(parsedAdmins)) {
-            const foundAdmin = parsedAdmins.find(
-              (a: any) =>
-                (a.name && a.name.trim().toLowerCase() === clean) ||
-                (a.email && a.email.trim().toLowerCase() === clean)
-            );
-            if (foundAdmin && (foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage)) {
-              return foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage;
-            }
-          }
-        }
-      } catch (e) {
-        console.error('getEmployeePhoto error:', e);
-      }
-    }
     return null;
   };
 
@@ -167,81 +132,12 @@ export default function EditLeadPage({ params }: PageProps) {
     );
   }, [leads, resolvedParams.id]);
 
-  // Dynamic Assignable Users List
+  // Dynamic Assignable Users List strictly from D1
   const assignableUsers = useMemo(() => {
-    let deletedIds: string[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const delRaw = localStorage.getItem('cezcon_crm_deleted_user_ids');
-        if (delRaw) deletedIds = JSON.parse(delRaw);
-      } catch (e) {}
-    }
-
-    const LEGACY_MOCK_IDS = new Set([
-      'usr_shaheer',
-      'usr_shibil',
-      'usr_jismon',
-      'usr_ahsan',
-      'usr_adhil',
-      'usr_afsal',
-      'usr_arun',
-      'usr_shameem',
-      'usr_rashid',
-      'emp_shaheer_001',
-      'emp_adhil_001',
-      'emp_shameem_001',
-      'emp_arun_001',
-      'emp_faisal_001',
-      'usr_shibil_001',
-      'usr_rashid_001',
-      'usr_afsal_001',
-      'usr_shemin_001',
-    ]);
-
     const userMap = new Map<string, { id: string; name: string; role: string; department?: string; avatar?: string }>();
 
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((u: any) => {
-              const uId = String(u.id || '');
-              if (
-                deletedIds.includes(uId) ||
-                deletedIds.includes(`usr_${uId}`) ||
-                deletedIds.includes(uId.replace('usr_', '')) ||
-                LEGACY_MOCK_IDS.has(uId)
-              ) {
-                return;
-              }
-              const isActive = u.status === 'Active' || u.isActive === true || u.is_active === 1;
-              if (!isActive) return;
-              const name = u.name?.trim() || u.username?.trim();
-              if (name && !userMap.has(name.toLowerCase())) {
-                userMap.set(name.toLowerCase(), {
-                  id: uId || `usr_${name.toLowerCase()}`,
-                  name,
-                  role: u.profileType || u.employeeType || u.designation || 'Staff',
-                  department: u.department || u.managerType || '',
-                  avatar: u.avatarImage || u.avatarUrl || u.avatar,
-                });
-              }
-            });
-          }
-        }
-      } catch (e) {}
-    }
-
     users.forEach((u) => {
-      const uId = String(u.id || '');
-      if (
-        u.name &&
-        !LEGACY_MOCK_IDS.has(uId) &&
-        !userMap.has(u.name.toLowerCase()) &&
-        (u.status === 'Active' || u.status === undefined)
-      ) {
+      if (u.name && (u.status === 'Active' || u.status === undefined)) {
         userMap.set(u.name.toLowerCase(), {
           id: u.id,
           name: u.name,
@@ -298,34 +194,29 @@ export default function EditLeadPage({ params }: PageProps) {
   const [businessOpportunity, setBusinessOpportunity] = useState(lead.businessOpportunity || '');
   const [isQuickAddBizOppOpen, setIsQuickAddBizOppOpen] = useState(false);
   const [newBizOppTitle, setNewBizOppTitle] = useState('');
-  const [businessOpportunities, setBusinessOpportunities] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_business_opportunities_v2');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed.map((item: any) => (typeof item === 'string' ? item : item.title)).filter(Boolean);
-          }
-        }
-      } catch (e) {}
-    }
-    return [
-      'Chiller Overhaul',
-      'HVAC Installation',
-      'Commercial Construction',
-      'Industrial Cooling',
-      'Facility Maintenance',
-      'Under Warranty Services - UWSR',
-      'Repair and Maintenance of Air Cooler',
-      'Repair & Maintenance of DX Air Conditioners',
-      'Facility Management',
-      'Central Chiller Overhaul & 3-Year Commercial AMC Contract',
-      'Duct Fabrication & Air Distribution Installation',
-      'Building Management System (BMS) Automation',
-      'Other Opportunity',
-    ];
-  });
+  const [businessOpportunities, setBusinessOpportunities] = useState<string[]>([
+    'Chiller Overhaul',
+    'HVAC Installation',
+    'Commercial Construction',
+    'Industrial Cooling',
+    'Facility Maintenance',
+    'Under Warranty Services - UWSR',
+    'Repair and Maintenance of Air Cooler',
+    'Repair & Maintenance of DX Air Conditioners',
+    'Facility Management',
+    'Central Chiller Overhaul & 3-Year Commercial AMC Contract',
+    'Duct Fabrication & Air Distribution Installation',
+    'Building Management System (BMS) Automation',
+    'Other Opportunity',
+  ]);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<any[]>('cezcon_business_opportunities_v2').then((parsed) => {
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        setBusinessOpportunities(parsed.map((item: any) => (typeof item === 'string' ? item : item.title)).filter(Boolean));
+      }
+    });
+  }, []);
   const [location, setLocation] = useState(lead.location || '');
   const [isLocationDropdownOpen, setIsLocationDropdownOpen] = useState(false);
   const locationRef = useRef<HTMLDivElement>(null);
@@ -476,7 +367,11 @@ export default function EditLeadPage({ params }: PageProps) {
   };
 
   const handleBack = () => {
-    router.back();
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      router.back();
+    } else {
+      router.push(`/leads/${lead.id}`);
+    }
   };
 
   return (
@@ -1238,25 +1133,24 @@ export default function EditLeadPage({ params }: PageProps) {
                 if (!updatedList.includes(trimmed)) {
                   updatedList = [trimmed, ...updatedList];
                   setBusinessOpportunities(updatedList);
-                  try {
-                    const currentSavedRaw = localStorage.getItem('cezcon_business_opportunities_v2');
-                    let currentSaved: any[] = [];
-                    if (currentSavedRaw) {
-                      currentSaved = JSON.parse(currentSavedRaw);
-                    }
-                    const exists = currentSaved.some(
-                      (item: any) =>
-                        (typeof item === 'string' ? item : item.title)?.toLowerCase() ===
-                        trimmed.toLowerCase()
-                    );
-                    if (!exists) {
-                      const newItem = { id: Date.now(), title: trimmed };
-                      localStorage.setItem(
-                        'cezcon_business_opportunities_v2',
-                        JSON.stringify([newItem, ...currentSaved])
+                  appConfigApiService
+                    .getConfig<any[]>('cezcon_business_opportunities_v2')
+                    .then((saved) => {
+                      const existing = Array.isArray(saved) ? saved : [];
+                      const exists = existing.some(
+                        (item: any) =>
+                          (typeof item === 'string' ? item : item.title)?.toLowerCase() ===
+                          trimmed.toLowerCase()
                       );
-                    }
-                  } catch (err) {}
+                      if (!exists) {
+                        return appConfigApiService.setConfig(
+                          'cezcon_business_opportunities_v2',
+                          [{ id: Date.now(), title: trimmed }, ...existing],
+                          'business_opportunities'
+                        );
+                      }
+                    })
+                    .catch(() => {});
                 }
 
                 setBusinessOpportunity(trimmed);

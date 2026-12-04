@@ -42,6 +42,13 @@ import { chatApp } from './chat.ts';
 import { ChatRoom } from './chatDurableObject.ts';
 import { eventsApp } from './events.ts';
 import { retailerApplicationsApp } from './retailerApplications.ts';
+import {
+  campaignsApp,
+  customerGroupsApp,
+  rbacApp,
+  crmCatalogApp,
+  appConfigsApp,
+} from './extendedModules.ts';
 
 const app = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 
@@ -438,6 +445,13 @@ app.route('/api/events', eventsApp);
 
 // 16. B2B Retailer Applications Query Endpoints (Protected by authMiddleware)
 app.route('/api/retailer-applications', retailerApplicationsApp);
+
+// 17. Extended D1 Modules (Campaigns, Customer Groups, RBAC, CRM Catalog, Shared App Configs)
+app.route('/api/campaigns', campaignsApp);
+app.route('/api/customer-groups', customerGroupsApp);
+app.route('/api/rbac', rbacApp);
+app.route('/api/crm-catalog', crmCatalogApp);
+app.route('/api/app-configs', appConfigsApp);
 
 // Global 404 handler
 app.notFound((c) => {

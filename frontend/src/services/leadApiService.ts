@@ -323,7 +323,13 @@ export const leadApiService = {
   async createLead(leadData: Omit<CrmLead, 'id' | 'slNo'> | Partial<CrmLead>): Promise<CrmLead> {
     const payload = mapCrmLeadToBackendPayload(leadData);
 
-    const res = await apiClient.post<{ success: boolean; lead: BackendLeadRow; message?: string }>(
+    const res = await apiClient.post<{
+      success: boolean;
+      lead: BackendLeadRow;
+      customer?: Record<string, unknown> | null;
+      customer_created?: boolean;
+      message?: string;
+    }>(
       '/api/leads',
       payload,
       { requireAuth: false }
@@ -333,7 +339,11 @@ export const leadApiService = {
       throw new ApiError(res?.message || 'Failed to create lead record', 500);
     }
 
-    return mapBackendToCrmLead(res.lead);
+    const mappedLead = mapBackendToCrmLead(res.lead);
+    if (res.customer || res.customer_created) {
+      (mappedLead as any).__autoCreatedCustomer = res.customer || { created: true };
+    }
+    return mappedLead;
   },
 
   /**

@@ -45,6 +45,8 @@ import { BackButton } from '@/components/ui/BackButton';
 import { Modal } from '@/components/ui/Modal';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { authMockService, MockAuthUser } from '@/services/authMockService';
+import { getLiveProducts } from '@/services/productApiService';
+import { crmCatalogApiService } from '@/services/extendedApiService';
 
 import {
   ResponsiveContainer,
@@ -337,26 +339,27 @@ export default function ReportsPage() {
   const [editDesc, setEditDesc] = useState('');
   const [editCategory, setEditCategory] = useState<'Sales' | 'Customer' | 'Purchase' | 'Operations' | 'Finance' | 'Marketing'>('Sales');
 
-  // Live Products Master from LocalStorage
+  // Live Products Master from Cloudflare D1 & Live E-Commerce Catalog
   const [liveProductMaster, setLiveProductMaster] = useState<any[]>([]);
 
   useEffect(() => {
-    const loadProducts = () => {
+    const loadProducts = async () => {
       try {
-        const saved = localStorage.getItem('cezcon_products_master_live');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setLiveProductMaster(parsed);
-          }
-        }
+        const [liveRes, customProds] = await Promise.all([
+          getLiveProducts({ limit: 1000 }).catch(() => ({ success: false, products: [] })),
+          crmCatalogApiService.getCustomProducts().catch(() => []),
+        ]);
+        const merged = [
+          ...(Array.isArray(liveRes?.products) ? liveRes.products : []),
+          ...(Array.isArray(customProds) ? customProds : []),
+        ];
+        setLiveProductMaster(merged);
       } catch (e) {
         console.error(e);
       }
     };
     loadProducts();
 
-    window.addEventListener('storage', loadProducts);
     window.addEventListener('crm_products_updated', loadProducts);
     return () => {
       window.removeEventListener('storage', loadProducts);
@@ -1630,18 +1633,7 @@ export default function ReportsPage() {
   }, [crm.customers]);
 
   const liveInventoryValuationData = useMemo(() => {
-    let prods = liveProductMaster.length > 0 ? liveProductMaster : (crm.purchaseStocks || []);
-    if (prods.length === 0 && typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_stock_inventory_items') || localStorage.getItem('cezcon_products_master_live');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) prods = parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
+    const prods = liveProductMaster.length > 0 ? liveProductMaster : (crm.purchaseStocks || []);
 
     const catMap: Record<string, number> = {};
     (prods || []).forEach((p: any) => {

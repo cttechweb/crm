@@ -58,6 +58,7 @@ import { cn } from '@/lib/utils';
 import { CezconDateInput } from '@/components/ui/CezconDateInput';
 import { CezconTimeInput } from '@/components/ui/CezconTimeInput';
 import { getLiveProducts } from '@/services/productApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
 import type { ProductSettingItem } from '@/types/settings';
 
 const COUNTRY_CODES_LIST = [
@@ -392,25 +393,30 @@ export function CezconOrderModule() {
   const [orderOwner, setOrderOwner] = useState(currentUser?.name || '');
   const [isQuickAddOwnerOpen, setIsQuickAddOwnerOpen] = useState(false);
   const [newOwnerName, setNewOwnerName] = useState('');
-  const [customOwners, setCustomOwners] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved =
-          localStorage.getItem('cezcon_opportunity_owners') ||
-          localStorage.getItem('crm_opportunity_owners');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const LEGACY_MOCKS = new Set(['nafal', 'shaheer', 'mohammed ishaq', 'super admin']);
-            return parsed.filter((name: string) => !LEGACY_MOCKS.has(String(name).toLowerCase().trim()));
-          }
-        }
-      } catch (e) {
-        console.error(e);
+  const [customOwners, setCustomOwners] = useState<string[]>([]);
+
+  useEffect(() => {
+    Promise.all([
+      appConfigApiService.getConfig<string[]>('cezcon_opportunity_owners').catch(() => null),
+      appConfigApiService.getConfig<string[]>('crm_order_sources').catch(() => null),
+      appConfigApiService.getConfig<string[]>('crm_order_contacts').catch(() => null),
+      appConfigApiService.getConfig<Record<string, string>>('cezcon_saved_terms_templates').catch(() => null),
+    ]).then(([owners, sources, contacts, terms]) => {
+      if (Array.isArray(owners) && owners.length > 0) {
+        const LEGACY_MOCKS = new Set(['nafal', 'shaheer', 'mohammed ishaq', 'super admin']);
+        setCustomOwners(owners.filter((name: string) => !LEGACY_MOCKS.has(String(name).toLowerCase().trim())));
       }
-    }
-    return [];
-  });
+      if (Array.isArray(sources) && sources.length > 0) {
+        setCustomSources(sources);
+      }
+      if (Array.isArray(contacts) && contacts.length > 0) {
+        setCustomContacts(contacts);
+      }
+      if (terms && typeof terms === 'object') {
+        setTermsTemplates((prev) => ({ ...prev, ...terms }));
+      }
+    });
+  }, []);
 
   const handleQuickAddOwner = (e: React.FormEvent) => {
     e.preventDefault();
@@ -419,12 +425,9 @@ export function CezconOrderModule() {
     if (!customOwners.includes(name)) {
       const updated = [...customOwners, name];
       setCustomOwners(updated);
-      try {
-        localStorage.setItem('cezcon_opportunity_owners', JSON.stringify(updated));
-        localStorage.setItem('crm_opportunity_owners', JSON.stringify(updated));
-      } catch (err) {
-        console.error(err);
-      }
+      appConfigApiService
+        .setConfig('cezcon_opportunity_owners', updated, 'opportunity_owners')
+        .catch((err) => console.error('Failed to persist opportunity owners to D1:', err));
     }
     setOrderOwner(name);
     setNewOwnerName('');
@@ -435,20 +438,15 @@ export function CezconOrderModule() {
   // Quick Add Source State
   const [isQuickAddSourceOpen, setIsQuickAddSourceOpen] = useState(false);
   const [newSourceName, setNewSourceName] = useState('');
-  const [customSources, setCustomSources] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('crm_order_sources');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return ['Direct', 'Website', 'Google', 'LinkedIn', 'Referral', 'Cold Call', 'WhatsApp'];
-  });
+  const [customSources, setCustomSources] = useState<string[]>([
+    'Direct',
+    'Website',
+    'Google',
+    'LinkedIn',
+    'Referral',
+    'Cold Call',
+    'WhatsApp',
+  ]);
 
   const handleQuickAddSource = (e: React.FormEvent) => {
     e.preventDefault();
@@ -457,11 +455,9 @@ export function CezconOrderModule() {
     if (!customSources.includes(val)) {
       const updated = [...customSources, val];
       setCustomSources(updated);
-      try {
-        localStorage.setItem('crm_order_sources', JSON.stringify(updated));
-      } catch (err) {
-        console.error(err);
-      }
+      appConfigApiService
+        .setConfig('crm_order_sources', updated, 'order_sources')
+        .catch((err) => console.error('Failed to persist order sources to D1:', err));
     }
     setSource(val);
     setNewSourceName('');
@@ -515,20 +511,11 @@ export function CezconOrderModule() {
   const [isQuickAddContactOpen, setIsQuickAddContactOpen] = useState(false);
   const [newContactName, setNewContactName] = useState('');
   const [newContactPhone, setNewContactPhone] = useState('');
-  const [customContacts, setCustomContacts] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('crm_order_contacts');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return ['Main Office', 'Project Site Manager', 'Procurement Head'];
-  });
+  const [customContacts, setCustomContacts] = useState<string[]>([
+    'Main Office',
+    'Project Site Manager',
+    'Procurement Head',
+  ]);
 
   const handleQuickAddContact = (e: React.FormEvent) => {
     e.preventDefault();
@@ -537,11 +524,9 @@ export function CezconOrderModule() {
     if (!customContacts.includes(val)) {
       const updated = [...customContacts, val];
       setCustomContacts(updated);
-      try {
-        localStorage.setItem('crm_order_contacts', JSON.stringify(updated));
-      } catch (err) {
-        console.error(err);
-      }
+      appConfigApiService
+        .setConfig('crm_order_contacts', updated, 'order_contacts')
+        .catch((err) => console.error('Failed to persist order contacts to D1:', err));
     }
     setPointOfContact(val);
     setContactPerson(val);
@@ -628,20 +613,6 @@ export function CezconOrderModule() {
     }
   };
 
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem('cezcon_saved_terms_templates');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          setTermsTemplates((prev) => ({ ...prev, ...parsed }));
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
   const handleLoadTerms = () => {
     if (selectedTermsPreset && termsTemplates[selectedTermsPreset]) {
       const content = termsTemplates[selectedTermsPreset];
@@ -678,11 +649,9 @@ export function CezconOrderModule() {
     delete updated[target];
     setTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService
+      .setConfig('cezcon_saved_terms_templates', updated, 'terms_templates')
+      .catch((e) => console.error('Failed to persist terms templates to D1:', e));
 
     if (selectedTermsPreset === target) {
       setSelectedTermsPreset('');
@@ -698,11 +667,9 @@ export function CezconOrderModule() {
     const updated = { ...termsTemplates, [title]: newTermsContent };
     setTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService
+      .setConfig('cezcon_saved_terms_templates', updated, 'terms_templates')
+      .catch((e) => console.error('Failed to persist terms templates to D1:', e));
 
     setSelectedTermsPreset(title);
     setTermsContent((prev) => {
@@ -724,11 +691,9 @@ export function CezconOrderModule() {
     const updated = { ...termsTemplates, [title]: newTermsContent };
     setTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService
+      .setConfig('cezcon_saved_terms_templates', updated, 'terms_templates')
+      .catch((e) => console.error('Failed to persist terms templates to D1:', e));
 
     setSelectedTermsPreset(title);
     setTermsContent((prev) => {
@@ -1010,30 +975,12 @@ export function CezconOrderModule() {
     setLineItems(lineItems.filter((_, i) => i !== index));
   };
 
-  // Live dynamic Commercial Offers / Quotations from Context + LocalStorage
+  // Live dynamic Commercial Offers / Quotations strictly from D1 Context
   const liveQuotations = useMemo(() => {
-    let localQuotes: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_quotations_data');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) localQuotes = parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
     const map = new Map<string, any>();
     (quotations || []).forEach((q) => {
       const key = q.quotationNumber || q.id;
       if (key) map.set(key, q);
-    });
-    localQuotes.forEach((q) => {
-      const key = q.quotationNumber || q.id;
-      if (key && !map.has(key)) {
-        map.set(key, q);
-      }
     });
     return Array.from(map.values());
   }, [quotations]);

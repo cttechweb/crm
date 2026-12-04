@@ -95,7 +95,7 @@ export default function DashboardPage() {
     const loadAllUsers = () => {
       const userMap = new Map<string, { id: string; name: string; role?: string; department?: string }>();
 
-      // 1. From context
+      // All staff come strictly from Cloudflare D1 via context users
       (users || []).forEach((u) => {
         if (u.name) {
           userMap.set(u.name.toLowerCase().trim(), {
@@ -106,29 +106,6 @@ export default function DashboardPage() {
           });
         }
       });
-
-      // 2. From localStorage cezcon_crm_users_list
-      try {
-        const stored = typeof window !== 'undefined' ? localStorage.getItem('cezcon_crm_users_list') : null;
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((u: any) => {
-              const name = u.name || u.fullName || u.username;
-              if (name && !userMap.has(name.toLowerCase().trim())) {
-                userMap.set(name.toLowerCase().trim(), {
-                  id: u.id || `u_${name}`,
-                  name: name,
-                  role: u.designation || u.role || u.employeeType || 'Executive',
-                  department: u.department || u.profileType,
-                });
-              }
-            });
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
 
       setAllRegisteredUsers(Array.from(userMap.values()));
     };

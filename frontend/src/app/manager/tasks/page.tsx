@@ -41,6 +41,8 @@ import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { authMockService, MockAuthUser } from '@/services/authMockService';
 import { CrmTask, TaskPriority, TaskStatus } from '@/types/enterprise-crm';
 import { canAccessTask } from '@/services/crmDataScopeService';
+import { appConfigApiService } from '@/services/extendedApiService';
+import { userApiService } from '@/services/userApiService';
 
 const OFFICE_TERRITORIES = [
   'Dubai Corporate HQ (Main Sales Desk)',
@@ -105,7 +107,7 @@ function ManagerTasksContent() {
   const searchParams = useSearchParams();
   const statusParam = searchParams.get('status') || 'All';
   const viewParam = searchParams.get('view');
-  const { tasks, createTask, updateTask, deleteTask } = useEnterpriseCrm();
+  const { tasks, createTask, updateTask, deleteTask, users } = useEnterpriseCrm();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState(statusParam);
   const [deptFilter, setDeptFilter] = useState('All');
@@ -346,31 +348,23 @@ function ManagerTasksContent() {
     password: 'employee123',
   });
 
-  // Listen for real-time user database and department updates
+  // Listen for real-time user database and department updates from D1
   React.useEffect(() => {
     const handleUpdate = () => {
       setUsersVersion((v) => v + 1);
-      try {
-        const storedDepts = localStorage.getItem('cezcon_crm_departments_list');
-        if (storedDepts) {
-          const parsed = JSON.parse(storedDepts);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setCustomDepartments(parsed);
-          }
+      appConfigApiService.getConfig<string[]>('cezcon_crm_departments_list').then((parsed) => {
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setCustomDepartments(parsed);
         }
-      } catch (e) {
-        console.error(e);
-      }
+      });
     };
 
     handleUpdate();
     window.addEventListener('crm_users_updated', handleUpdate);
     window.addEventListener('crm_departments_updated', handleUpdate);
-    window.addEventListener('storage', handleUpdate);
     return () => {
       window.removeEventListener('crm_users_updated', handleUpdate);
       window.removeEventListener('crm_departments_updated', handleUpdate);
-      window.removeEventListener('storage', handleUpdate);
     };
   }, []);
 
@@ -446,13 +440,13 @@ function ManagerTasksContent() {
     }
     const updated = Array.from(new Set([...customDepartments, trimmed]));
     setCustomDepartments(updated);
-    try {
-      localStorage.setItem('cezcon_crm_departments_list', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_departments_updated'));
-      window.dispatchEvent(new Event('crm_users_updated'));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('cezcon_crm_departments_list', updated, 'departments')
+      .then(() => {
+        window.dispatchEvent(new Event('crm_departments_updated'));
+        window.dispatchEvent(new Event('crm_users_updated'));
+      })
+      .catch((err) => console.error(err));
     setNewTaskForm((prev) => ({ ...prev, department: trimmed }));
     setIsAddDeptModalOpen(false);
     setNewDeptName('');
@@ -462,20 +456,20 @@ function ManagerTasksContent() {
   const handleDeleteDepartment = (deptToDelete: string) => {
     const updated = customDepartments.filter((d) => d !== deptToDelete);
     setCustomDepartments(updated);
-    try {
-      localStorage.setItem('cezcon_crm_departments_list', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_departments_updated'));
-      window.dispatchEvent(new Event('crm_users_updated'));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('cezcon_crm_departments_list', updated, 'departments')
+      .then(() => {
+        window.dispatchEvent(new Event('crm_departments_updated'));
+        window.dispatchEvent(new Event('crm_users_updated'));
+      })
+      .catch((err) => console.error(err));
     if (newTaskForm.department === deptToDelete) {
       setNewTaskForm((prev) => ({ ...prev, department: `${domainLabel} Department` }));
     }
     showToast(`Department "${deptToDelete}" removed.`);
   };
 
-  // STRICT Dynamic Employee List Filtered Exclusively By Manager Department / Role
+  // STRICT Dynamic Employee List Filtered Exclusively By Manager Department / Role (from D1)
   const availableEmployees = useMemo(() => {
     let dynamicList: Array<{
       id?: string | number;
@@ -489,166 +483,134 @@ function ManagerTasksContent() {
       type: string;
     }> = [];
 
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('cezcon_crm_users_list');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const curMgrId = String(currentManagerId || '').toLowerCase();
-            const curMgrEmail = String(currentUser?.email || '').toLowerCase();
-            const curMgrName = String(currentUser?.name || '').toLowerCase();
+    const parsed: any[] = users || [];
+    if (parsed.length > 0) {
+      const curMgrId = String(currentManagerId || '').toLowerCase();
+      const curMgrEmail = String(currentUser?.email || '').toLowerCase();
+      const curMgrName = String(currentUser?.name || '').toLowerCase();
 
-            let deletedIds = new Set<string>();
-            try {
-              deletedIds = new Set(JSON.parse(localStorage.getItem('cezcon_crm_deleted_user_ids') || '[]'));
-            } catch (_) {}
+      const filteredUsers = parsed.filter((u: any) => {
+        if (u.status === 'Inactive' || u.status === 'inactive' || u.is_active === 0 || u.isActive === false) return false;
 
-            const filteredUsers = parsed.filter((u: any) => {
-              if (deletedIds.has(u.id)) return false;
-              if (u.status === 'Inactive' || u.status === 'inactive' || u.is_active === 0 || u.isActive === false) return false;
+        const uEmpType = String(u.employeeType || '').toLowerCase();
+        const uProfile = String(u.profileType || '').toLowerCase();
+        const uDept = String(u.department || '').toLowerCase();
+        const uDesig = String(u.designation || '').toLowerCase();
+        const uRole = String(u.role || '').toLowerCase();
+        const uName = String(u.name || '').toLowerCase();
+        const uEmail = String(u.email || '').toLowerCase();
+        const uId = String(u.id || '').toLowerCase();
+        const uMgrId = String(u.managerId || u.reportingManagerId || '').toLowerCase();
 
-              const uEmpType = String(u.employeeType || '').toLowerCase();
-              const uProfile = String(u.profileType || '').toLowerCase();
-              const uDept = String(u.department || '').toLowerCase();
-              const uDesig = String(u.designation || '').toLowerCase();
-              const uRole = String(u.role || '').toLowerCase();
-              const uName = String(u.name || '').toLowerCase();
-              const uEmail = String(u.email || '').toLowerCase();
-              const uId = String(u.id || '').toLowerCase();
-              const uMgrId = String(u.managerId || u.reportingManagerId || '').toLowerCase();
+        const isEmp =
+          uProfile === 'employee' ||
+          uProfile === 'worker' ||
+          uRole === 'employee' ||
+          u.isWorker ||
+          (!u.isAdmin &&
+            !uProfile.includes('manager') &&
+            !uProfile.includes('admin') &&
+            !uRole.includes('manager') &&
+            !uRole.includes('admin'));
 
-              const isEmp =
-                uProfile === 'employee' ||
-                uProfile === 'worker' ||
-                uRole === 'employee' ||
-                u.isWorker ||
-                (!u.isAdmin &&
-                  !uProfile.includes('manager') &&
-                  !uProfile.includes('admin') &&
-                  !uRole.includes('manager') &&
-                  !uRole.includes('admin'));
+        if (!isEmp) return false;
 
-              if (!isEmp) return false;
+        const matchesDirectManager =
+          uMgrId.length > 0 &&
+          (uMgrId === curMgrId ||
+            `usr_${uMgrId}` === curMgrId ||
+            uMgrId === curMgrId.replace('usr_', '') ||
+            uMgrId === curMgrEmail ||
+            uMgrId === curMgrName ||
+            (isMarketingManager && (uMgrId.includes('afsal') || uMgrId === 'mgr_3' || uMgrId === '3' || uMgrId.includes('manager3'))) ||
+            (isSalesManager && (uMgrId.includes('shibil') || uMgrId === 'mgr_1' || uMgrId === '1' || uMgrId.includes('manager1'))) ||
+            (isPurchaseManager && (uMgrId.includes('manager2') || uMgrId === 'mgr_2' || uMgrId === '2')) ||
+            (isOperationsManager && (uMgrId.includes('manager4') || uMgrId === 'mgr_4' || uMgrId === '4')));
 
-              // Manager direct hierarchy match
-              const matchesDirectManager =
-                uMgrId.length > 0 &&
-                (uMgrId === curMgrId ||
-                  `usr_${uMgrId}` === curMgrId ||
-                  uMgrId === curMgrId.replace('usr_', '') ||
-                  uMgrId === curMgrEmail ||
-                  uMgrId === curMgrName ||
-                  (isMarketingManager && (uMgrId.includes('afsal') || uMgrId === 'mgr_3' || uMgrId === '3' || uMgrId.includes('manager3'))) ||
-                  (isSalesManager && (uMgrId.includes('shibil') || uMgrId === 'mgr_1' || uMgrId === '1' || uMgrId.includes('manager1'))) ||
-                  (isPurchaseManager && (uMgrId.includes('manager2') || uMgrId === 'mgr_2' || uMgrId === '2')) ||
-                  (isOperationsManager && (uMgrId.includes('manager4') || uMgrId === 'mgr_4' || uMgrId === '4')));
+        const isEmpMarketing =
+          uEmpType.includes('market') ||
+          uDept.includes('market') ||
+          uDesig.includes('market') ||
+          uProfile.includes('market') ||
+          uId === 'emp_7' ||
+          uId === 'emp_8' ||
+          uId.includes('arun') ||
+          uId.includes('shameem') ||
+          uName.includes('arun') ||
+          uName.includes('shameem') ||
+          uName.includes('marketing') ||
+          uEmail.includes('arun') ||
+          uEmail.includes('shameem') ||
+          (isMarketingManager && matchesDirectManager);
 
-              // Strict Department Categorization
-              const isEmpMarketing =
-                uEmpType.includes('market') ||
-                uDept.includes('market') ||
-                uDesig.includes('market') ||
-                uProfile.includes('market') ||
-                uId === 'emp_7' ||
-                uId === 'emp_8' ||
-                uId === 'emp_arun_001' ||
-                uId === 'emp_shameem_001' ||
-                uId.includes('arun') ||
-                uId.includes('shameem') ||
-                uName.includes('arun') ||
-                uName.includes('shameem') ||
-                uName.includes('marketing') ||
-                uEmail.includes('arun') ||
-                uEmail.includes('shameem') ||
-                uEmail.includes('employee7') ||
-                uEmail.includes('employee8') ||
-                (isMarketingManager && matchesDirectManager);
+        const isEmpPurchase =
+          !isEmpMarketing &&
+          (uEmpType.includes('purchase') ||
+            uDept.includes('purchase') ||
+            uDesig.includes('purchase') ||
+            uProfile.includes('purchase') ||
+            uId === 'emp_4' ||
+            uId === 'emp_5' ||
+            uId === 'emp_6' ||
+            uName.includes('purchase') ||
+            (isPurchaseManager && matchesDirectManager));
 
-              const isEmpPurchase =
-                !isEmpMarketing &&
-                (uEmpType.includes('purchase') ||
-                  uDept.includes('purchase') ||
-                  uDesig.includes('purchase') ||
-                  uProfile.includes('purchase') ||
-                  uId === 'emp_4' ||
-                  uId === 'emp_5' ||
-                  uId === 'emp_6' ||
-                  uName.includes('purchase') ||
-                  uEmail.includes('employee4') ||
-                  uEmail.includes('employee5') ||
-                  uEmail.includes('employee6') ||
-                  (isPurchaseManager && matchesDirectManager));
+        const isEmpOperations =
+          !isEmpMarketing &&
+          !isEmpPurchase &&
+          (uEmpType.includes('operation') ||
+            uEmpType.includes('service') ||
+            uDept.includes('operation') ||
+            uDept.includes('service') ||
+            uDesig.includes('operation') ||
+            uDesig.includes('service') ||
+            uProfile.includes('operation') ||
+            uProfile.includes('service') ||
+            uId === 'emp_9' ||
+            uId === 'emp_10' ||
+            uName.includes('operation') ||
+            (isOperationsManager && matchesDirectManager));
 
-              const isEmpOperations =
-                !isEmpMarketing &&
-                !isEmpPurchase &&
-                (uEmpType.includes('operation') ||
-                  uEmpType.includes('service') ||
-                  uDept.includes('operation') ||
-                  uDept.includes('service') ||
-                  uDesig.includes('operation') ||
-                  uDesig.includes('service') ||
-                  uProfile.includes('operation') ||
-                  uProfile.includes('service') ||
-                  uId === 'emp_9' ||
-                  uId === 'emp_10' ||
-                  uName.includes('operation') ||
-                  uEmail.includes('employee9') ||
-                  uEmail.includes('employee10') ||
-                  (isOperationsManager && matchesDirectManager));
+        const isEmpSales =
+          !isEmpMarketing &&
+          !isEmpPurchase &&
+          !isEmpOperations &&
+          (uEmpType.includes('sales') ||
+            uDept.includes('sales') ||
+            uDesig.includes('sales') ||
+            uProfile.includes('sales') ||
+            uId === 'emp_1' ||
+            uId === 'emp_2' ||
+            uId === 'emp_3' ||
+            uName.includes('shaheer') ||
+            uName.includes('adhil') ||
+            (isSalesManager && matchesDirectManager));
 
-              const isEmpSales =
-                !isEmpMarketing &&
-                !isEmpPurchase &&
-                !isEmpOperations &&
-                (uEmpType.includes('sales') ||
-                  uDept.includes('sales') ||
-                  uDesig.includes('sales') ||
-                  uProfile.includes('sales') ||
-                  uId === 'emp_1' ||
-                  uId === 'emp_2' ||
-                  uId === 'emp_3' ||
-                  uId === 'emp_shaheer_001' ||
-                  uId === 'emp_adhil_001' ||
-                  uName.includes('shaheer') ||
-                  uName.includes('adhil') ||
-                  uEmail.includes('shaheer') ||
-                  uEmail.includes('adhil') ||
-                  uEmail.includes('employee1') ||
-                  uEmail.includes('employee2') ||
-                  uEmail.includes('employee3') ||
-                  (isSalesManager && matchesDirectManager));
+        if (isSuperAdminOrAdmin) return true;
+        if (isMarketingManager) return isEmpMarketing;
+        if (isSalesManager) return isEmpSales;
+        if (isPurchaseManager) return isEmpPurchase;
+        if (isOperationsManager) return isEmpOperations;
 
-              if (isSuperAdminOrAdmin) return true;
-              if (isMarketingManager) return isEmpMarketing;
-              if (isSalesManager) return isEmpSales;
-              if (isPurchaseManager) return isEmpPurchase;
-              if (isOperationsManager) return isEmpOperations;
+        return false;
+      });
 
-              return false;
-            });
-
-            dynamicList = filteredUsers.map((u: any) => ({
-              id: u.id,
-              name: u.name,
-              email: u.email || `${u.username || 'user'}@company.com`,
-              role: u.designation || u.employeeType || `${domainLabel} Representative`,
-              department: u.department || `${domainLabel} Department`,
-              territory: u.location || 'Dubai Corporate HQ (Main Sales Desk)',
-              phone: u.phone || u.mobile || '+971 50 123 4567',
-              avatar: u.avatarImage || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-              type: u.employeeType || `${domainLabel} Employee`,
-            }));
-          }
-        }
-      } catch (e) {
-        console.error('Error parsing cezcon_crm_users_list:', e);
-      }
+      dynamicList = filteredUsers.map((u: any) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email || `${u.username || 'user'}@company.com`,
+        role: u.designation || u.employeeType || `${domainLabel} Representative`,
+        department: u.department || `${domainLabel} Department`,
+        territory: u.location || 'Dubai Corporate HQ (Main Sales Desk)',
+        phone: u.phone || u.mobile || '+971 50 123 4567',
+        avatar: u.avatarImage || u.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
+        type: u.employeeType || `${domainLabel} Employee`,
+      }));
     }
 
     return dynamicList;
   }, [
+    users,
     usersVersion,
     isSuperAdminOrAdmin,
     isSalesManager,
@@ -683,7 +645,7 @@ function ManagerTasksContent() {
     }
   };
 
-  const handleQuickAddEmployee = (e: React.FormEvent) => {
+  const handleQuickAddEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickEmpForm.name.trim() || !quickEmpForm.email.trim()) {
       showToast('Please enter both employee name and email.');
@@ -691,55 +653,35 @@ function ManagerTasksContent() {
     }
 
     try {
-      const stored = localStorage.getItem('cezcon_crm_users_list');
-      let currentList: any[] = [];
-      if (stored) {
-        currentList = JSON.parse(stored);
-        if (!Array.isArray(currentList)) currentList = [];
-      }
+      const fullName = quickEmpForm.name.trim();
+      const email = quickEmpForm.email.trim();
+      const phone = quickEmpForm.phone.trim() || '+971 50 000 0000';
+      const desig = quickEmpForm.designation.trim() || `${domainLabel} Representative`;
+      const dept = quickEmpForm.department || `${domainLabel} Department`;
+      const loc = quickEmpForm.location || 'Dubai Corporate HQ (Main Sales Desk)';
 
-      const newId = `usr_${Date.now()}`;
-      const defaultEmpType = isMarketingManager
-        ? 'Marketing Employee'
-        : isPurchaseManager
-          ? 'Purchase Employee'
-          : isOperationsManager
-            ? 'Operations Employee'
-            : 'Sales Employee';
+      await userApiService.createUser({
+        firebase_uid: `crm_emp_${Date.now()}`,
+        full_name: fullName,
+        email,
+        username: quickEmpForm.username.trim() || email.split('@')[0],
+        phone,
+        designation: desig,
+        department: dept,
+        role: 'EMPLOYEE',
+        reports_to: String(currentManagerId),
+      });
 
-      const newEmp = {
-        id: newId,
-        name: quickEmpForm.name.trim(),
-        username: quickEmpForm.username.trim() || quickEmpForm.email.trim().split('@')[0],
-        email: quickEmpForm.email.trim(),
-        phone: quickEmpForm.phone.trim() || '+971 50 000 0000',
-        mobile: quickEmpForm.phone.trim() || '+971 50 000 0000',
-        designation: quickEmpForm.designation.trim() || `${domainLabel} Representative`,
-        department: quickEmpForm.department || `${domainLabel} Department`,
-        location: quickEmpForm.location || 'Dubai Corporate HQ (Main Sales Desk)',
-        profileType: 'Employee',
-        employeeType: defaultEmpType,
-        role: 'Employee',
-        status: 'Active',
-        password: quickEmpForm.password || 'employee123',
-        managerId: String(currentManagerId),
-        reportingManagerId: String(currentManagerId),
-        managerName: currentUser?.name || `${domainLabel} Manager`,
-        createdAt: new Date().toISOString(),
-      };
-
-      const updated = [newEmp, ...currentList];
-      localStorage.setItem('cezcon_crm_users_list', JSON.stringify(updated));
       window.dispatchEvent(new Event('crm_users_updated'));
       setUsersVersion((v) => v + 1);
 
       setNewTaskForm((prev) => ({
         ...prev,
-        assignedTo: newEmp.name,
-        department: newEmp.department,
-        employeePhone: newEmp.phone,
-        employeeRole: newEmp.designation,
-        location: newEmp.location,
+        assignedTo: fullName,
+        department: dept,
+        employeePhone: phone,
+        employeeRole: desig,
+        location: loc,
       }));
 
       setIsQuickAddEmployeeOpen(false);
@@ -760,7 +702,7 @@ function ManagerTasksContent() {
         password: 'employee123',
       });
 
-      showToast(`Employee "${newEmp.name}" added to ${domainLabel} Team!`);
+      showToast(`Employee "${fullName}" added to ${domainLabel} Team!`);
     } catch (err) {
       console.error('Error adding employee:', err);
       showToast('Error saving new employee.');
@@ -903,34 +845,13 @@ function ManagerTasksContent() {
     setTaskToDelete(null);
   };
 
-  // Immediate fallback hydration from localStorage to prevent empty-state flicker during hydration
+  // Strict D1 task list from EnterpriseCrmContext
   const displayTasks = useMemo(() => {
-    let localData: CrmTask[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_tasks_data');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            localData = parsed;
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    if (localData.length > 0) return localData;
     return tasks || [];
-  }, [tasks, tasksVersion]);
+  }, [tasks]);
 
   const filteredTasks = useMemo(() => {
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('cezcon_crm_users_list');
-        if (stored) allCrmUsers = JSON.parse(stored);
-      } catch (e) {}
-    }
+    const allCrmUsers: any[] = users || [];
 
     return displayTasks.filter((t) => {
       // 🛡️ Data Scope Enforcement: Non-admins strictly only see their assigned / team tasks
@@ -1027,14 +948,8 @@ function ManagerTasksContent() {
     );
     if (inTeam?.role) return inTeam.role;
 
-    // 3. User directory match from localStorage
-    let allUsersList: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('cezcon_crm_users_list');
-        if (stored) allUsersList = JSON.parse(stored);
-      } catch (err) {}
-    }
+    // 3. User directory match from D1 Context
+    const allUsersList: any[] = users || [];
     const found = allUsersList.find(
       (u: any) =>
         (u.name && u.name.toLowerCase() === repName.toLowerCase()) ||

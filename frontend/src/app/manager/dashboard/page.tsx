@@ -33,6 +33,9 @@ import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { authMockService, MockAuthUser } from '@/services/authMockService';
 import { workerMockService } from '@/services/workerMockService';
 import { filterLeadsByScope, filterTasksByScope } from '@/services/crmDataScopeService';
+import { msrfApiService } from '@/services/procurementApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
+import { userApiService } from '@/services/userApiService';
 
 // Empty initial live fallback structures
 const BASELINE_TECHNICIANS: any[] = [];
@@ -45,7 +48,8 @@ export default function ManagerDashboardPage() {
   const [mounted, setMounted] = useState(false);
   const [selectedPeriod, setSelectedPeriod] = useState('This Month');
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
-  const { tasks, createTask, salesOpportunities, quotations, leads, salesOrders } = useEnterpriseCrm();
+  const { tasks, createTask, salesOpportunities, quotations, leads, salesOrders, users } = useEnterpriseCrm();
+  const [recentCustomActivities, setRecentCustomActivities] = useState<any[]>([]);
 
   const [usersVersion, setUsersVersion] = useState(0);
   const [realtimeTrigger, setRealtimeTrigger] = useState(0);
@@ -159,83 +163,59 @@ export default function ManagerDashboardPage() {
     return () => clearInterval(interval);
   }, []);
 
-  // Load material requests and departments
-  const refreshLiveExternalData = useCallback(() => {
+  // Load material requests, activities, and departments strictly from D1
+  const refreshLiveExternalData = useCallback(async () => {
     try {
-      // Materials
-      const workerMaterials = workerMockService.getMaterialRequests();
-      if (Array.isArray(workerMaterials) && workerMaterials.length > 0) {
-        const mapped = workerMaterials.slice(0, 4).map((m) => ({
+      const [msrfRes, savedDepts, savedActs] = await Promise.all([
+        msrfApiService.getMSRFs().catch(() => ({ success: false, requests: [] })),
+        appConfigApiService.getConfig<string[]>('cezcon_crm_departments_list').catch(() => null),
+        appConfigApiService.getConfig<any[]>('crm_manager_activities').catch(() => null),
+      ]);
+
+      const requests = msrfRes?.requests || [];
+      if (Array.isArray(requests) && requests.length > 0) {
+        const mapped = requests.slice(0, 4).map((m: any) => ({
           id: m.id,
-          name: m.itemName || m.itemCode || 'HVAC Spare Part',
-          quantity: `${m.quantity} ${m.unit || 'Units'}`,
-          status: m.status || 'Pending',
+          name: m.msrfNumber ? `${m.msrfNumber} (${m.projectName || m.department || 'MSRF'})` : 'Material Requisition',
+          quantity: m.items && m.items.length > 0 ? `${m.items.length} Line Item(s)` : '1 Item',
+          status: (m.procurementStatus || m.reportingHeadStatus || 'Pending').replace(/_/g, ' '),
           statusColor:
-            m.status === 'Approved' || m.status === 'Dispatched' || m.status === 'Collected'
+            m.procurementStatus === 'Closed'
               ? 'bg-[#D1FAE5] text-[#059669]'
-              : m.status === 'Rejected'
-                ? 'bg-[#FEE2E2] text-[#DC2626]'
+              : m.reportingHeadStatus === 'Approved'
+                ? 'bg-[#EBF3FE] text-[#1677FF]'
                 : 'bg-[#FEF3C7] text-[#D97706]',
         }));
         setMaterialRequestsList(mapped);
       } else {
-        // Fallback to enterprise material requests (MSRF)
-        let foundMsrf = false;
-        if (typeof window !== 'undefined') {
-          try {
-            const rawMsrf = localStorage.getItem('cooltech_crm_msrf_list') || localStorage.getItem('crm_msrf_data');
-            if (rawMsrf) {
-              const parsed = JSON.parse(rawMsrf);
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                const mapped = parsed.slice(0, 4).map((m: any) => ({
-                  id: m.id,
-                  name: m.msrfNumber ? `${m.msrfNumber} (${m.projectName || m.department || 'MSRF'})` : 'Material Requisition',
-                  quantity: m.items && m.items.length > 0 ? `${m.items.length} Line Item(s)` : '1 Item',
-                  status: (m.procurementStatus || m.reportingHeadStatus || 'Pending').replace(/_/g, ' '),
-                  statusColor:
-                    m.procurementStatus === 'Closed'
-                      ? 'bg-[#D1FAE5] text-[#059669]'
-                      : m.reportingHeadStatus === 'Approved'
-                        ? 'bg-[#EBF3FE] text-[#1677FF]'
-                        : 'bg-[#FEF3C7] text-[#D97706]',
-                }));
-                setMaterialRequestsList(mapped);
-                foundMsrf = true;
-              }
-            }
-          } catch {}
-        }
-        if (!foundMsrf) {
-          setMaterialRequestsList(BASELINE_MATERIALS);
-        }
+        setMaterialRequestsList(BASELINE_MATERIALS);
       }
 
-      // Departments
-      const storedDepts = localStorage.getItem('cezcon_crm_departments_list');
-      if (storedDepts) {
-        const parsed = JSON.parse(storedDepts);
-        if (Array.isArray(parsed)) {
-          const cleaned = parsed.filter(
-            (d: string) =>
-              ![
-                'Enterprise Key Accounts',
-                'Inside Sales & Follow-up',
-                'Direct Sales & Client Acquisition',
-                'Customer Success & Retention',
-                'Inbound Lead Development',
-                'Commercial Quotations & Proposals',
-                'Corporate Tenders & Government Sales',
-              ].includes(d)
-          );
-          setSalesDepartments(cleaned);
-        }
+      if (Array.isArray(savedActs)) {
+        setRecentCustomActivities(savedActs);
+      }
+
+      if (Array.isArray(savedDepts)) {
+        const cleaned = savedDepts.filter(
+          (d: string) =>
+            ![
+              'Enterprise Key Accounts',
+              'Inside Sales & Follow-up',
+              'Direct Sales & Client Acquisition',
+              'Customer Success & Retention',
+              'Inbound Lead Development',
+              'Commercial Quotations & Proposals',
+              'Corporate Tenders & Government Sales',
+            ].includes(d)
+        );
+        setSalesDepartments(cleaned);
       }
     } catch (e) {
-      console.error('Error refreshing live data:', e);
+      console.error('Error refreshing live D1 data:', e);
     }
   }, []);
 
-  // Listen for real-time CRM updates across tabs and local events
+  // Listen for real-time CRM updates across events
   useEffect(() => {
     refreshLiveExternalData();
 
@@ -250,7 +230,6 @@ export default function ManagerDashboardPage() {
     window.addEventListener('crm_tasks_updated', handleUpdate);
     window.addEventListener('cool_materials_updated', handleUpdate);
     window.addEventListener('crm_activities_updated', handleUpdate);
-    window.addEventListener('storage', handleUpdate);
 
     return () => {
       window.removeEventListener('crm_users_updated', handleUpdate);
@@ -258,11 +237,10 @@ export default function ManagerDashboardPage() {
       window.removeEventListener('crm_tasks_updated', handleUpdate);
       window.removeEventListener('cool_materials_updated', handleUpdate);
       window.removeEventListener('crm_activities_updated', handleUpdate);
-      window.removeEventListener('storage', handleUpdate);
     };
   }, [refreshLiveExternalData]);
 
-  // Dynamic list of Team Members from localStorage / CRM Directory
+  // Dynamic list of Team Members strictly from D1 Context users
   const dynamicTeamMembers = useMemo(() => {
     let list: Array<{
       id: string;
@@ -282,136 +260,110 @@ export default function ManagerDashboardPage() {
       bgAvatar: string;
     }> = [];
 
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('cezcon_crm_users_list');
-        const deletedRaw = localStorage.getItem('cezcon_crm_deleted_user_ids');
-        const deletedSet = new Set<string>(deletedRaw ? JSON.parse(deletedRaw) : []);
+    const parsed: any[] = users || [];
+    if (parsed.length > 0) {
+      const curMgrId = String(currentUser?.id || '').toLowerCase();
+      const curMgrEmail = String(currentUser?.email || '').toLowerCase();
+      const curMgrName = String(currentUser?.name || '').toLowerCase();
+      const mgrType = (
+        currentUser?.managerType ||
+        currentUser?.designation ||
+        currentUser?.department ||
+        ''
+      ).toLowerCase();
 
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const curMgrId = String(currentUser?.id || '').toLowerCase();
-            const curMgrEmail = String(currentUser?.email || '').toLowerCase();
-            const curMgrName = String(currentUser?.name || '').toLowerCase();
-            const mgrType = (
-              currentUser?.managerType ||
-              currentUser?.designation ||
-              currentUser?.department ||
-              ''
-            ).toLowerCase();
+      const isMarketingMgr = mgrType.includes('market') || curMgrEmail.includes('afsal') || curMgrName.includes('afsal');
+      const isSalesMgr = mgrType.includes('sales') || curMgrEmail.includes('shibil') || curMgrName.includes('shibil');
+      const isPurchaseMgr = mgrType.includes('purchase') || curMgrEmail.includes('rashid') || curMgrName.includes('rashid');
+      const isOpsMgr = mgrType.includes('operation');
 
-            const isMarketingMgr = mgrType.includes('market') || curMgrEmail.includes('afsal') || curMgrName.includes('afsal');
-            const isSalesMgr = mgrType.includes('sales') || curMgrEmail.includes('shibil') || curMgrName.includes('shibil');
-            const isPurchaseMgr = mgrType.includes('purchase') || curMgrEmail.includes('rashid') || curMgrName.includes('rashid');
-            const isOpsMgr = mgrType.includes('operation');
+      const managerSpecific = parsed.filter((u: any) => {
+        if (!u) return false;
+        if (u.status === 'Inactive' || u.status === 'inactive' || u.is_active === 0 || u.isActive === false) return false;
 
-            const managerSpecific = parsed.filter((u: any) => {
-              if (!u) return false;
-              const uid = String(u.id || '').toLowerCase();
-              const uemail = String(u.email || '').toLowerCase();
-              const uuser = String(u.username || '').toLowerCase();
-              if (deletedSet.has(uid) || deletedSet.has(uemail) || deletedSet.has(uuser)) return false;
-              if (u.status === 'Inactive' || u.status === 'inactive' || u.is_active === 0 || u.isActive === false) return false;
+        const uMgrId = String(u.managerId || u.reportingManagerId || '').toLowerCase();
+        const uEmpType = String(u.employeeType || u.designation || '').toLowerCase();
+        const uDept = String(u.department || u.profileType || '').toLowerCase();
 
-              const uMgrId = String(u.managerId || u.reportingManagerId || '').toLowerCase();
-              const uEmpType = String(u.employeeType || u.designation || '').toLowerCase();
-              const uDept = String(u.department || u.profileType || '').toLowerCase();
+        const matchesId =
+          uMgrId.length > 0 &&
+          (uMgrId === curMgrId ||
+            `usr_${uMgrId}` === curMgrId ||
+            uMgrId === curMgrId.replace('usr_', '') ||
+            uMgrId === curMgrEmail ||
+            uMgrId === curMgrName ||
+            (curMgrEmail.includes('afsal') && (uMgrId.includes('afsal') || uMgrId === 'mgr_3' || uMgrId === '3')) ||
+            (curMgrEmail.includes('shibil') && (uMgrId.includes('shibil') || uMgrId === 'mgr_1' || uMgrId === '1')));
 
-              const matchesId =
-                uMgrId.length > 0 &&
-                (uMgrId === curMgrId ||
-                  `usr_${uMgrId}` === curMgrId ||
-                  uMgrId === curMgrId.replace('usr_', '') ||
-                  uMgrId === curMgrEmail ||
-                  uMgrId === curMgrName ||
-                  (curMgrEmail.includes('afsal') && (uMgrId.includes('afsal') || uMgrId === 'mgr_3' || uMgrId === '3')) ||
-                  (curMgrEmail.includes('shibil') && (uMgrId.includes('shibil') || uMgrId === 'mgr_1' || uMgrId === '1')));
+        const matchesDept =
+          !uMgrId &&
+          ((isMarketingMgr && (uEmpType.includes('market') || uDept.includes('market'))) ||
+          (isSalesMgr && (uEmpType.includes('sales') || uDept.includes('sales'))) ||
+          (isPurchaseMgr && (uEmpType.includes('purchase') || uDept.includes('purchase'))) ||
+          (isOpsMgr && (uEmpType.includes('operation') || uDept.includes('operation'))));
 
-              // If no explicit manager assigned, match strictly by the user's specific department
-              const matchesDept =
-                !uMgrId &&
-                ((isMarketingMgr && (uEmpType.includes('market') || uDept.includes('market'))) ||
-                (isSalesMgr && (uEmpType.includes('sales') || uDept.includes('sales'))) ||
-                (isPurchaseMgr && (uEmpType.includes('purchase') || uDept.includes('purchase'))) ||
-                (isOpsMgr && (uEmpType.includes('operation') || uDept.includes('operation'))));
+        const isEmployeeOrWorker =
+          u.profileType === 'Employee' ||
+          u.profileType === 'Worker' ||
+          u.role === 'Employee' ||
+          u.isWorker ||
+          (!u.isAdmin && !u.profileType?.toLowerCase().includes('manager') && !u.profileType?.toLowerCase().includes('admin'));
 
-              const isEmployeeOrWorker =
-                u.profileType === 'Employee' ||
-                u.profileType === 'Worker' ||
-                u.role === 'Employee' ||
-                u.isWorker ||
-                (!u.isAdmin && !u.profileType?.toLowerCase().includes('manager') && !u.profileType?.toLowerCase().includes('admin'));
+        return (matchesId || matchesDept) && isEmployeeOrWorker;
+      });
 
-              return (matchesId || matchesDept) && isEmployeeOrWorker;
-            });
+      const bgPalette = ['bg-slate-900', 'bg-slate-800', 'bg-slate-700', 'bg-blue-900', 'bg-indigo-950'];
 
-            const listToUse = managerSpecific;
+      list = managerSpecific.map((u: any, idx: number) => {
+        const nameParts = (u.name || 'User').split(' ');
+        const initials =
+          nameParts.length > 1
+            ? `${nameParts[0][0]}${nameParts[1][0]}`.toUpperCase()
+            : u.name?.slice(0, 2).toUpperCase() || 'EM';
 
-            const bgPalette = ['bg-slate-900', 'bg-slate-800', 'bg-slate-700', 'bg-blue-900', 'bg-indigo-950'];
+        const userAssignedTasks = (tasks || []).filter(
+          (t) =>
+            t.assignedEmployee?.toLowerCase() === u.name?.toLowerCase() ||
+            t.assignee?.name?.toLowerCase() === u.name?.toLowerCase()
+        );
+        const userDone = userAssignedTasks.filter((t) => t.status === 'Completed' || t.status === 'Reviewed').length;
+        const userPending = userAssignedTasks.length - userDone;
+        const calculatedCap = Math.min(100, Math.max(30, userAssignedTasks.length * 25 || 45));
 
-            list = listToUse.map((u: any, idx: number) => {
-              const nameParts = (u.name || 'User').split(' ');
-              const initials =
-                nameParts.length > 1
-                  ? `${nameParts[0][0]}${nameParts[1][0]}`.toUpperCase()
-                  : u.name?.slice(0, 2).toUpperCase() || 'EM';
+        const isOverloaded = userPending >= 4 || calculatedCap >= 85;
+        const isOnField = (idx % 2 === 0 && !isOverloaded) || userAssignedTasks.some((t) => t.status === 'In Progress');
 
-              // Calculate tasks assigned to this user in live CRM
-              const userAssignedTasks = (tasks || []).filter(
-                (t) =>
-                  t.assignedEmployee?.toLowerCase() === u.name?.toLowerCase() ||
-                  t.assignee?.name?.toLowerCase() === u.name?.toLowerCase()
-              );
-              const userDone = userAssignedTasks.filter((t) => t.status === 'Completed' || t.status === 'Reviewed').length;
-              const userPending = userAssignedTasks.length - userDone;
-              const calculatedCap = Math.min(100, Math.max(30, userAssignedTasks.length * 25 || 45));
-
-              const isOverloaded = userPending >= 4 || calculatedCap >= 85;
-              const isOnField = (idx % 2 === 0 && !isOverloaded) || userAssignedTasks.some((t) => t.status === 'In Progress');
-
-              return {
-                id: String(u.id),
-                name: u.name,
-                initials,
-                role: u.designation || u.employeeType || u.profileType || 'Technician / Sales Rep',
-                email: u.email || `${u.username}@company.com`,
-                department: u.department || 'Commercial Operations',
-                location: u.location || 'Dubai Corporate HQ',
-                phone: u.phone || u.mobile || '+971 50 123 4567',
-                status: isOverloaded ? 'Overloaded' : isOnField ? 'On Field' : 'Available',
-                statusColor: isOverloaded
-                  ? 'bg-[#FEE2E2] text-[#DC2626]'
-                  : isOnField
-                    ? 'bg-[#EBF3FE] text-[#1677FF]'
-                    : 'bg-[#ECFDF5] text-[#059669]',
-                barColor: isOverloaded ? 'bg-[#DC2626]' : isOnField ? 'bg-[#EA580C]' : 'bg-[#1677FF]',
-                capacity: calculatedCap,
-                assignedCount: userAssignedTasks.length || 2,
-                doneCount: userDone || 1,
-                bgAvatar: bgPalette[idx % bgPalette.length],
-              };
-            });
-          }
-        }
-      } catch (e) {
-        console.error('Error parsing dynamic team members:', e);
-      }
+        return {
+          id: String(u.id),
+          name: u.name,
+          initials,
+          role: u.designation || u.employeeType || u.profileType || 'Technician / Sales Rep',
+          email: u.email || `${u.username}@company.com`,
+          department: u.department || 'Commercial Operations',
+          location: u.location || 'Dubai Corporate HQ',
+          phone: u.phone || u.mobile || '+971 50 123 4567',
+          status: isOverloaded ? 'Overloaded' : isOnField ? 'On Field' : 'Available',
+          statusColor: isOverloaded
+            ? 'bg-[#FEE2E2] text-[#DC2626]'
+            : isOnField
+              ? 'bg-[#EBF3FE] text-[#1677FF]'
+              : 'bg-[#ECFDF5] text-[#059669]',
+          barColor: isOverloaded ? 'bg-[#DC2626]' : isOnField ? 'bg-[#EA580C]' : 'bg-[#1677FF]',
+          capacity: calculatedCap,
+          assignedCount: userAssignedTasks.length || 2,
+          doneCount: userDone || 1,
+          bgAvatar: bgPalette[idx % bgPalette.length],
+        };
+      });
     }
 
     if (list.length > 0) return list;
     return BASELINE_TECHNICIANS;
-  }, [currentManagerId, currentUser, usersVersion, tasks]);
+  }, [currentManagerId, currentUser, usersVersion, tasks, users]);
 
   // Dynamic Live Tasks List for Timeline (Scoped to current user / department)
   const dynamicTodayTasks = useMemo(() => {
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) {}
-    }
+    const allCrmUsers: any[] = users || [];
     const scopedTasks = filterTasksByScope(tasks || [], currentUser, allCrmUsers);
 
     if (scopedTasks && scopedTasks.length > 0) {
@@ -513,38 +465,22 @@ export default function ManagerDashboardPage() {
       });
     }
 
-    // Check localStorage custom activities
-    if (typeof window !== 'undefined') {
-      try {
-        const customActs = localStorage.getItem('crm_manager_activities');
-        if (customActs) {
-          const parsed = JSON.parse(customActs);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            parsed.slice(0, 3).forEach((a: any) => {
-              list.push({
-                id: a.id || `act-${Math.random()}`,
-                text: `${a.type || 'Activity'}: ${a.title || a.client}`,
-                code: a.contactPerson || 'Live Update',
-                time: a.time || 'Today',
-                type: 'note',
-                bgIcon: 'bg-[#EFF6FF] text-[#1677FF]',
-              });
-            });
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
+    // Check D1 custom activities
+    if (Array.isArray(recentCustomActivities) && recentCustomActivities.length > 0) {
+      recentCustomActivities.slice(0, 3).forEach((a: any) => {
+        list.push({
+          id: a.id || `act-${Math.random()}`,
+          text: `${a.type || 'Activity'}: ${a.title || a.client}`,
+          code: a.contactPerson || 'Live Update',
+          time: a.time || 'Today',
+          type: 'note',
+          bgIcon: 'bg-[#EFF6FF] text-[#1677FF]',
+        });
+      });
     }
 
     // Add recent task history if available
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) {}
-    }
+    const allCrmUsers: any[] = users || [];
     const scopedTasks = filterTasksByScope(tasks || [], currentUser, allCrmUsers);
 
     if (scopedTasks && scopedTasks.length > 0) {
@@ -571,15 +507,9 @@ export default function ManagerDashboardPage() {
     return [];
   }, [tasks, currentUser, realtimeTrigger, salesOrders]);
 
-  // Dynamic KPI Metrics Calculations (100% Live from Context and Storage)
+  // Dynamic KPI Metrics Calculations (100% Live from D1 Context)
   const metrics = useMemo(() => {
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) { }
-    }
+    const allCrmUsers: any[] = users || [];
 
     // 1. Team Members / Employees
     const totalEmployees = dynamicTeamMembers.length;
@@ -642,7 +572,7 @@ export default function ManagerDashboardPage() {
   }, [dynamicTeamMembers, tasks, salesOpportunities, quotations, leads, currentUser]);
 
   // Handlers
-  const handleQuickAddEmployee = (e: React.FormEvent) => {
+  const handleQuickAddEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!quickEmpForm.name.trim() || !quickEmpForm.email.trim()) {
       setToastMessage('Please enter both employee name and email.');
@@ -651,45 +581,33 @@ export default function ManagerDashboardPage() {
     }
 
     try {
-      const stored = localStorage.getItem('cezcon_crm_users_list');
-      let currentList: any[] = [];
-      if (stored) {
-        currentList = JSON.parse(stored);
-        if (!Array.isArray(currentList)) currentList = [];
-      }
+      const fullName = quickEmpForm.name.trim();
+      const email = quickEmpForm.email.trim();
+      const dept = quickEmpForm.department || 'Enterprise Key Accounts';
+      const desig = quickEmpForm.designation.trim() || 'Sales Executive';
+      const phone = quickEmpForm.phone.trim() || '+971 50 000 0000';
+      const loc = quickEmpForm.location || 'Dubai Corporate HQ (Main Sales Desk)';
 
-      const newId = `usr_${Date.now()}`;
-      const newEmp = {
-        id: newId,
-        name: quickEmpForm.name.trim(),
-        username: quickEmpForm.username.trim() || quickEmpForm.email.trim().split('@')[0],
-        email: quickEmpForm.email.trim(),
-        phone: quickEmpForm.phone.trim() || '+971 50 000 0000',
-        mobile: quickEmpForm.phone.trim() || '+971 50 000 0000',
-        designation: quickEmpForm.designation.trim() || 'Sales Executive',
-        department: quickEmpForm.department || 'Enterprise Key Accounts',
-        location: quickEmpForm.location || 'Dubai Corporate HQ (Main Sales Desk)',
-        profileType: 'Employee',
-        employeeType: 'Sales Executive',
-        role: 'Employee',
-        status: 'Active',
-        password: quickEmpForm.password || 'employee123',
-        managerId: String(currentManagerId),
-        reportingManagerId: String(currentManagerId),
-        managerName: currentUser?.name || 'Operations Manager',
-        createdAt: new Date().toISOString(),
-      };
+      await userApiService.createUser({
+        firebase_uid: `crm_emp_${Date.now()}`,
+        full_name: fullName,
+        email,
+        username: quickEmpForm.username.trim() || email.split('@')[0],
+        phone,
+        designation: desig,
+        department: dept,
+        role: 'EMPLOYEE',
+        reports_to: String(currentManagerId),
+      });
 
-      const updated = [newEmp, ...currentList];
-      localStorage.setItem('cezcon_crm_users_list', JSON.stringify(updated));
       window.dispatchEvent(new Event('crm_users_updated'));
       setUsersVersion((v) => v + 1);
 
       setNewTaskForm((prev) => ({
         ...prev,
-        assignedTo: newEmp.name,
-        department: newEmp.department,
-        location: newEmp.location,
+        assignedTo: fullName,
+        department: dept,
+        location: loc,
       }));
 
       setIsQuickAddEmployeeOpen(false);
@@ -704,11 +622,11 @@ export default function ManagerDashboardPage() {
         password: 'employee123',
       });
 
-      setToastMessage(`Employee "${newEmp.name}" registered and assigned!`);
+      setToastMessage(`Employee "${fullName}" registered in database and assigned!`);
       setTimeout(() => setToastMessage(null), 3500);
     } catch (err) {
       console.error('Error adding employee:', err);
-      setToastMessage('Failed to save employee.');
+      setToastMessage('Failed to save employee to database.');
       setTimeout(() => setToastMessage(null), 3000);
     }
   };
@@ -719,13 +637,13 @@ export default function ManagerDashboardPage() {
     if (!trimmed) return;
     const updated = Array.from(new Set([...salesDepartments, trimmed]));
     setSalesDepartments(updated);
-    try {
-      localStorage.setItem('cezcon_crm_departments_list', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_departments_updated'));
-      window.dispatchEvent(new Event('crm_users_updated'));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('cezcon_crm_departments_list', updated, 'departments')
+      .then(() => {
+        window.dispatchEvent(new Event('crm_departments_updated'));
+        window.dispatchEvent(new Event('crm_users_updated'));
+      })
+      .catch((err) => console.error(err));
     setNewTaskForm((prev) => ({ ...prev, department: trimmed }));
     setIsAddDeptModalOpen(false);
     setNewDeptName('');
@@ -736,13 +654,13 @@ export default function ManagerDashboardPage() {
   const handleDeleteDepartment = (deptToDelete: string) => {
     const updated = salesDepartments.filter((d) => d !== deptToDelete);
     setSalesDepartments(updated);
-    try {
-      localStorage.setItem('cezcon_crm_departments_list', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_departments_updated'));
-      window.dispatchEvent(new Event('crm_users_updated'));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('cezcon_crm_departments_list', updated, 'departments')
+      .then(() => {
+        window.dispatchEvent(new Event('crm_departments_updated'));
+        window.dispatchEvent(new Event('crm_users_updated'));
+      })
+      .catch((err) => console.error(err));
     if (newTaskForm.department === deptToDelete) {
       setNewTaskForm((prev) => ({ ...prev, department: '' }));
     }
@@ -752,13 +670,13 @@ export default function ManagerDashboardPage() {
 
   const handleClearAllDepartments = () => {
     setSalesDepartments([]);
-    try {
-      localStorage.setItem('cezcon_crm_departments_list', JSON.stringify([]));
-      window.dispatchEvent(new Event('crm_departments_updated'));
-      window.dispatchEvent(new Event('crm_users_updated'));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('cezcon_crm_departments_list', [], 'departments')
+      .then(() => {
+        window.dispatchEvent(new Event('crm_departments_updated'));
+        window.dispatchEvent(new Event('crm_users_updated'));
+      })
+      .catch((err) => console.error(err));
     setNewTaskForm((prev) => ({ ...prev, department: '' }));
     setToastMessage('All departments cleared.');
     setTimeout(() => setToastMessage(null), 3000);

@@ -36,6 +36,7 @@ export default function EmployeeDashboardPage() {
     customers: allCustomers,
     salesOpportunities: allDeals,
     quotations: allQuotations,
+    purchaseOrders: contextPurchaseOrders,
     users,
     updateTask,
   } = useEnterpriseCrm();
@@ -46,26 +47,12 @@ export default function EmployeeDashboardPage() {
   const [currentTimeStr, setCurrentTimeStr] = useState('08:00 AM');
   const [currentDateStr, setCurrentDateStr] = useState('');
   const [greeting, setGreeting] = useState('Good Morning');
-  const [pendingFinancePos, setPendingFinancePos] = useState<any[]>([]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const loadPos = () => {
-      try {
-        const raw = localStorage.getItem('crm_purchase_orders');
-        if (raw) {
-          const list = JSON.parse(raw);
-          if (Array.isArray(list)) {
-            const pending = list.filter((p: any) => p.approval === 'Pending' || p.approval === 'Pending Approval' || !p.approval);
-            setPendingFinancePos(pending);
-          }
-        }
-      } catch {}
-    };
-    loadPos();
-    window.addEventListener('crm_purchase_orders_updated', loadPos);
-    return () => window.removeEventListener('crm_purchase_orders_updated', loadPos);
-  }, []);
+  const pendingFinancePos = React.useMemo(() => {
+    return (contextPurchaseOrders || []).filter(
+      (p: any) => p.approval === 'Pending' || p.approval === 'Pending Approval' || !p.approval
+    );
+  }, [contextPurchaseOrders]);
 
   useEffect(() => {
     setMounted(true);

@@ -99,52 +99,9 @@ export function RecordPaymentModal({
       setError('');
       let eligible: CrmSupplierInvoice[] = [];
 
-      try {
-        const res = await supplierInvoiceApiService.getInvoices({ supplierId: sId, limit: 100 });
-        if (res.success && res.invoices) {
-          eligible = res.invoices.filter((inv) => inv.balanceDue > 0.01);
-        }
-      } catch (err: any) {
-        console.warn('Backend invoices fetch returned empty, checking local storage:', err);
-      }
-
-      // Check local storage for matching invoices
-      if (typeof window !== 'undefined') {
-        const localRaw = localStorage.getItem('crm_purchase_invoices_list');
-        if (localRaw) {
-          try {
-            const parsed = JSON.parse(localRaw);
-            if (Array.isArray(parsed)) {
-              const sIdNorm = String(sId).toLowerCase().trim();
-              const localMatches = parsed
-                .filter((it: any) => {
-                  const sName = String(
-                    it.supplier || it.supplier_name || it.supplierName || it.supplierId || ''
-                  ).toLowerCase().trim();
-                  return sName === sIdNorm || sName.includes(sIdNorm) || sIdNorm.includes(sName);
-                })
-                .map((it: any) => ({
-                  id: it.id || it.invoiceNumber,
-                  invoiceNumber: it.invoiceNumber || it.invoice_number,
-                  invoiceDate: it.date || it.invoice_date || '2026-10-31',
-                  supplierId: sId,
-                  supplierName: it.supplier || it.supplier_name || it.supplierName || 'Registered Supplier',
-                  purchaseOrderNumber: it.poNumber || it.purchase_order_no || it.purchaseOrderNumber || '',
-                  totalAmount: Number(it.totalAmount || it.total_amount || 0),
-                  amountPaid: Number(it.amountPaid || it.amount_paid || 0),
-                  balanceDue: Number(it.balance ?? it.balanceDue ?? it.totalAmount ?? 0),
-                  paymentStatus: it.status || 'Due',
-                  matchingStatus: it.matchingStatus || 'Verified_Matching',
-                } as CrmSupplierInvoice));
-
-              for (const loc of localMatches) {
-                if (loc.balanceDue > 0.01 && !eligible.some((e) => e.invoiceNumber === loc.invoiceNumber)) {
-                  eligible.push(loc);
-                }
-              }
-            }
-          } catch {}
-        }
+      const res = await supplierInvoiceApiService.getInvoices({ supplierId: sId, limit: 100 });
+      if (res.success && res.invoices) {
+        eligible = res.invoices.filter((inv) => inv.balanceDue > 0.01);
       }
 
       setInvoices(eligible);
@@ -229,85 +186,22 @@ export function RecordPaymentModal({
 
     try {
       setLoading(true);
-      let res: any = null;
-      try {
-        res = await supplierPaymentApiService.createPayment({
-          supplierId,
-          paymentDate,
-          paymentMode,
-          amount: disbursementAmount,
-          bankName: paymentMode === 'Bank_Transfer' || paymentMode === 'Cheque' ? bankName : undefined,
-          referenceNo: referenceNo.trim() || undefined,
-          chequeNumber: chequeNumber.trim() || undefined,
-          chequeDate: chequeDate || undefined,
-          notes: notes.trim() || undefined,
-          allocations: payloadAllocations,
-        });
-      } catch (apiErr) {
-        console.warn('Backend payment recording fallback:', apiErr);
-      }
+      await supplierPaymentApiService.createPayment({
+        supplierId,
+        paymentDate,
+        paymentMode,
+        amount: disbursementAmount,
+        bankName: paymentMode === 'Bank_Transfer' || paymentMode === 'Cheque' ? bankName : undefined,
+        referenceNo: referenceNo.trim() || undefined,
+        chequeNumber: chequeNumber.trim() || undefined,
+        chequeDate: chequeDate || undefined,
+        notes: notes.trim() || undefined,
+        allocations: payloadAllocations,
+      });
 
-      // Sync local storage invoice status to Paid immediately
-      if (typeof window !== 'undefined') {
-        const rawInv = localStorage.getItem('crm_purchase_invoices_list');
-        if (rawInv) {
-          try {
-            const list = JSON.parse(rawInv);
-            if (Array.isArray(list)) {
-              const updated = list.map((item: any) => {
-                const isTarget =
-                  item.id === activeInvoiceId ||
-                  payloadAllocations.some((a) => a.invoiceId === item.id || a.invoiceId === item.invoiceNumber) ||
-                  String(item.supplier || '').toLowerCase() === String(supplierId).toLowerCase();
-                if (isTarget) {
-                  return {
-                    ...item,
-                    status: 'Paid',
-                    paymentStatus: 'Paid',
-                    amountPaid: Number(item.totalAmount || disbursementAmount || 2940),
-                    balance: 0,
-                    balanceDue: 0,
-                    matchingStatus: 'Verified_Matching',
-                  };
-                }
-                return item;
-              });
-              localStorage.setItem('crm_purchase_invoices_list', JSON.stringify(updated));
-              window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
-            }
-          } catch {}
-        }
-
-        // Add payment voucher to local supplier payments
-        try {
-          const rawPay = localStorage.getItem('crm_supplier_payments_list');
-          const payments = rawPay ? JSON.parse(rawPay) : [];
-          const voucherNumber = res?.payment?.voucherNumber || res?.payment?.voucher_number || `SPV-2026-${Math.floor(1000 + Math.random() * 9000)}`;
-          const foundSup = availableSuppliers.find((s) => s.id === supplierId || (s.name || s.supplierName) === supplierId);
-          const sName = foundSup?.name || foundSup?.supplierName || supplierId || 'Registered Supplier';
-          const newEntry = {
-            id: res?.payment?.id || `sp_${Date.now()}`,
-            voucherNumber,
-            voucherNo: voucherNumber,
-            supplierId,
-            supplierName: sName,
-            supplier: sName,
-            paymentDate,
-            date: paymentDate,
-            paymentMode,
-            amount: disbursementAmount,
-            bankName,
-            referenceNo: referenceNo.trim() || `UTR-${Date.now().toString().slice(-6)}`,
-            reference: referenceNo.trim() || `UTR-${Date.now().toString().slice(-6)}`,
-            status: 'Completed',
-            allocations: payloadAllocations,
-          };
-          localStorage.setItem('crm_supplier_payments_list', JSON.stringify([newEntry, ...(Array.isArray(payments) ? payments : [])]));
-          localStorage.setItem('crm_purchase_payments_list', JSON.stringify([newEntry, ...(Array.isArray(payments) ? payments : [])]));
-          window.dispatchEvent(new Event('crm_supplier_payments_updated'));
-          window.dispatchEvent(new Event('crm_purchase_payments_updated'));
-        } catch {}
-      }
+      window.dispatchEvent(new Event('crm_purchase_invoices_updated'));
+      window.dispatchEvent(new Event('crm_supplier_payments_updated'));
+      window.dispatchEvent(new Event('crm_purchase_payments_updated'));
 
       setSuccess(`Payment voucher recorded successfully!`);
       setTimeout(() => {

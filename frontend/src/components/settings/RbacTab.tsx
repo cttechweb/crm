@@ -1,25 +1,55 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
-import { Save, CheckCircle } from 'lucide-react';
-import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
+import { Save, CheckCircle, Loader2 } from 'lucide-react';
+import { rbacApiService } from '@/services/extendedApiService';
+import type { PermissionRule } from '@/types/enterprise-crm';
 
 export function RbacTab() {
-  const { rbacRules } = useEnterpriseCrm();
+  const [rules, setRules] = useState<PermissionRule[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  const handleSave = () => {
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
+  useEffect(() => {
+    rbacApiService
+      .getRules()
+      .then((data) => setRules(data))
+      .catch((err) => console.error('[RbacTab] Failed to load RBAC rules from D1:', err))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const toggleRule = (
+    moduleName: string,
+    field: 'view' | 'create' | 'edit' | 'delete' | 'assign' | 'approve' | 'export'
+  ) => {
+    setRules((prev) =>
+      prev.map((r) => (r.module === moduleName ? { ...r, [field]: !r[field] } : r))
+    );
+  };
+
+  const handleSave = async () => {
+    try {
+      setSaving(true);
+      const saved = await rbacApiService.saveRules(rules);
+      setRules(saved);
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3000);
+    } catch (err) {
+      console.error('[RbacTab] Failed to save RBAC rules to D1:', err);
+      alert('Failed to save RBAC matrix to database.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <Card className="border-slate-200 bg-white p-5 space-y-4">
       {saveSuccess && (
         <div className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700 flex items-center gap-2">
-          <CheckCircle className="w-4 h-4" /> RBAC Matrix saved successfully.
+          <CheckCircle className="w-4 h-4" /> RBAC Matrix saved to database successfully.
         </div>
       )}
 
@@ -30,39 +60,54 @@ export function RbacTab() {
         </p>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs border-collapse">
-          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
-            <tr>
-              <th className="py-3 px-4">CRM Module</th>
-              <th className="py-3 px-3 text-center">View</th>
-              <th className="py-3 px-3 text-center">Create</th>
-              <th className="py-3 px-3 text-center">Edit</th>
-              <th className="py-3 px-3 text-center">Delete</th>
-              <th className="py-3 px-3 text-center">Assign</th>
-              <th className="py-3 px-3 text-center">Approve</th>
-              <th className="py-3 px-3 text-center">Export</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rbacRules.map((rule) => (
-              <tr key={rule.module} className="hover:bg-slate-50/80 transition-colors">
-                <td className="py-3 px-4 font-bold text-slate-900">{rule.module}</td>
-                <td className="py-3 px-3 text-center"><input type="checkbox" defaultChecked={rule.view} className="rounded text-blue-600" /></td>
-                <td className="py-3 px-3 text-center"><input type="checkbox" defaultChecked={rule.create} className="rounded text-blue-600" /></td>
-                <td className="py-3 px-3 text-center"><input type="checkbox" defaultChecked={rule.edit} className="rounded text-blue-600" /></td>
-                <td className="py-3 px-3 text-center"><input type="checkbox" defaultChecked={rule.delete} className="rounded text-blue-600" /></td>
-                <td className="py-3 px-3 text-center"><input type="checkbox" defaultChecked={rule.assign} className="rounded text-blue-600" /></td>
-                <td className="py-3 px-3 text-center"><input type="checkbox" defaultChecked={rule.approve} className="rounded text-blue-600" /></td>
-                <td className="py-3 px-3 text-center"><input type="checkbox" defaultChecked={rule.export} className="rounded text-blue-600" /></td>
+      {loading ? (
+        <div className="py-8 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin" /> Loading RBAC Matrix from database...
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
+              <tr>
+                <th className="py-3 px-4">CRM Module</th>
+                <th className="py-3 px-3 text-center">View</th>
+                <th className="py-3 px-3 text-center">Create</th>
+                <th className="py-3 px-3 text-center">Edit</th>
+                <th className="py-3 px-3 text-center">Delete</th>
+                <th className="py-3 px-3 text-center">Assign</th>
+                <th className="py-3 px-3 text-center">Approve</th>
+                <th className="py-3 px-3 text-center">Export</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rules.map((rule) => (
+                <tr key={rule.module} className="hover:bg-slate-50/80 transition-colors">
+                  <td className="py-3 px-4 font-bold text-slate-900">{rule.module}</td>
+                  {(['view', 'create', 'edit', 'delete', 'assign', 'approve', 'export'] as const).map((field) => (
+                    <td key={field} className="py-3 px-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(rule[field])}
+                        onChange={() => toggleRule(rule.module, field)}
+                        className="rounded text-blue-600 cursor-pointer"
+                      />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
-      <Button onClick={handleSave} variant="primary" size="sm" icon={<Save className="w-3.5 h-3.5" />}>
-        Save RBAC Matrix
+      <Button
+        onClick={handleSave}
+        disabled={saving || loading}
+        variant="primary"
+        size="sm"
+        icon={saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+      >
+        {saving ? 'Saving...' : 'Save RBAC Matrix'}
       </Button>
     </Card>
   );

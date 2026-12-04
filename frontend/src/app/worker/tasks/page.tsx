@@ -58,52 +58,12 @@ function WorkerTasksContent() {
     setTimeout(() => setToastMsg(null), 3000);
   };
 
-  // Purge any legacy dummy/test records from localStorage
+  // All tasks come strictly from Cloudflare D1 via EnterpriseCrmContext
   const handlePurgeDummyTasks = () => {
-    try {
-      const stored = localStorage.getItem('crm_tasks_data');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          const genuineOnly = parsed.filter((t: any) => {
-            const title = (t.taskDetails || t.title || '').trim().toLowerCase();
-            const isGibberish =
-              title.includes('qewrty') ||
-              title.includes('efwregv') ||
-              title.includes('asdf') ||
-              title.length < 3;
-            const isFakeAlex =
-              (t.assignedBy === 'Alex Rivera (Sales Manager)' ||
-                t.assignedBy === 'Alex Rivera (Operations Manager)') &&
-              (title.includes('qewrty') || title.includes('efwregv'));
-
-            return !isGibberish && !isFakeAlex;
-          });
-
-          localStorage.setItem('crm_tasks_data', JSON.stringify(genuineOnly));
-          window.location.reload();
-        }
-      }
-      showToast('Cleaned dummy records.');
-    } catch (e) {
-      console.error(e);
-    }
+    showToast('Tasks are synchronized directly with Cloudflare D1 database.');
   };
 
-  // Convert rawTasks strictly using genuine manager data with fallback hydration
   const effectiveRawTasks = useMemo(() => {
-    if (rawTasks && rawTasks.length > 0) return rawTasks;
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem('crm_tasks_data');
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
     return rawTasks || [];
   }, [rawTasks]);
 

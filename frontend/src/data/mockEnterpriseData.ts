@@ -190,32 +190,20 @@ export const baselinePurchaseOrders: any[] = [
 ];
 export const mockPurchaseOrders = baselinePurchaseOrders;
 
-// Persistent Approval Registry Helper: Ensures approved statuses survive page refreshes and fallbacks
+// Persistent Approval Helper: D1 holds authoritative approval fields directly
 export const applyApprovalRegistry = (orders: any[]): any[] => {
-  if (typeof window === 'undefined' || !Array.isArray(orders)) return orders;
-  try {
-    const rawRegistry = localStorage.getItem('crm_po_approvals_registry');
-    const registry = rawRegistry ? JSON.parse(rawRegistry) : {};
-    return orders.map((o) => {
-      const key = o.poNumber || o.id;
-      if (key && registry[key]) {
-        return { ...o, ...registry[key] };
-      }
-      // If an order claims to be Approved but has no actual approver signature,
-      // heal it to 'Waiting for Final Approval' so the Finance Controller can review and sign off!
-      if (o.approval === 'Approved' && !o.approvedByName && !o.approved_by_name) {
-        const amt = Number(o.totalAmount || o.total_amount || o.amount || 0);
-        return {
-          ...o,
-          approval: 'Waiting for Final Approval',
-          requiredApprovalTier: amt >= 100000 ? 'CHIEF_OPERATING_OFFICER' : 'FINANCE_CONTROLLER',
-        };
-      }
-      return o;
-    });
-  } catch {
-    return orders;
-  }
+  if (!Array.isArray(orders)) return orders;
+  return orders.map((o) => {
+    if (o.approval === 'Approved' && !o.approvedByName && !o.approved_by_name) {
+      const amt = Number(o.totalAmount || o.total_amount || o.amount || 0);
+      return {
+        ...o,
+        approval: 'Waiting for Final Approval',
+        requiredApprovalTier: amt >= 100000 ? 'CHIEF_OPERATING_OFFICER' : 'FINANCE_CONTROLLER',
+      };
+    }
+    return o;
+  });
 };
 
 // System User Directory (Dynamically populated from Cloudflare D1 via userApiService / EnterpriseCrmContext)
@@ -242,7 +230,7 @@ export function getEmployeePhoto(name?: string): string {
   if (clean === 'tariq' || clean.includes('tariq')) return '/avatars/tariq.jpg';
 
   try {
-    // Check cool_crm_auth
+    // Check cool_crm_auth (active auth session)
     const authRaw = localStorage.getItem('cool_crm_auth');
     if (authRaw) {
       const authUser = JSON.parse(authRaw);
@@ -253,45 +241,6 @@ export function getEmployeePhoto(name?: string): string {
         const av = authUser.avatar || authUser.avatarImage || authUser.avatarUrl;
         if (av && !av.includes('unsplash.com') && !av.includes('photo-')) {
           return av;
-        }
-      }
-    }
-
-    // Check cezcon_crm_users_list
-    const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-    if (storedUsersRaw) {
-      const parsed = JSON.parse(storedUsersRaw);
-      if (Array.isArray(parsed)) {
-        const found = parsed.find(
-          (u: any) =>
-            (u.name && u.name.trim().toLowerCase() === clean) ||
-            (u.username && u.username.trim().toLowerCase() === clean) ||
-            (u.email && u.email.trim().toLowerCase() === clean)
-        );
-        if (found) {
-          const av = found.avatarImage || found.avatarUrl || found.avatar;
-          if (av && !av.includes('unsplash.com') && !av.includes('photo-')) {
-            return av;
-          }
-        }
-      }
-    }
-
-    // Check crm_admin_accounts_list
-    const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-    if (storedAdminsRaw) {
-      const parsedAdmins = JSON.parse(storedAdminsRaw);
-      if (Array.isArray(parsedAdmins)) {
-        const foundAdmin = parsedAdmins.find(
-          (a: any) =>
-            (a.name && a.name.trim().toLowerCase() === clean) ||
-            (a.email && a.email.trim().toLowerCase() === clean)
-        );
-        if (foundAdmin) {
-          const av = foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage;
-          if (av && !av.includes('unsplash.com') && !av.includes('photo-')) {
-            return av;
-          }
         }
       }
     }

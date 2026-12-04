@@ -67,6 +67,7 @@ import {
   Smile,
 } from 'lucide-react';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
+import { appConfigApiService, crmCatalogApiService } from '@/services/extendedApiService';
 import {
   CrmSalesOpportunity,
   DealStage,
@@ -217,19 +218,8 @@ function SalesPipelineInner() {
   const [isCreateOrderModalOpen, setIsCreateOrderModalOpen] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<CrmSalesOrder | null>(null);
 
-  // Proforma State
-  const [proformas, setProformas] = useState<CrmProformaInvoice[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('crm_proforma_invoices');
-        if (saved !== null) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) return parsed;
-        }
-      } catch (e) { }
-    }
-    return mockProformaInvoices;
-  });
+  // Proforma State (strictly D1 backed via EnterpriseCrmContext)
+  const [proformas, setProformas] = useState<CrmProformaInvoice[]>(contextProformas || []);
   const [proformaSearch, setProformaSearch] = useState<string>('');
   const [isCreateProformaModalOpen, setIsCreateProformaModalOpen] = useState(false);
   const [openProformaActionId, setOpenProformaActionId] = useState<string | null>(null);
@@ -350,42 +340,9 @@ function SalesPipelineInner() {
     }
   }, [activeTab, invoiceIdParam, invoices, orderIdParam, liveOrders]);
 
-  // Proforma localStorage sync
-  const [isProformaLoaded, setIsProformaLoaded] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('crm_proforma_invoices');
-        if (saved !== null) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setProformas(parsed);
-          }
-        } else {
-          localStorage.setItem('crm_proforma_invoices', JSON.stringify(mockProformaInvoices));
-        }
-      } catch (e) {
-        // ignore
-      } finally {
-        setIsProformaLoaded(true);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    if (isProformaLoaded && typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('crm_proforma_invoices', JSON.stringify(proformas));
-      } catch (e) {
-        // ignore
-      }
-    }
-  }, [proformas, isProformaLoaded]);
-
   // Synchronize auxiliary documents with live context / D1
   useEffect(() => {
-    if (contextProformas && contextProformas.length > 0) {
+    if (contextProformas) {
       setProformas(contextProformas);
     }
   }, [contextProformas]);
@@ -928,32 +885,17 @@ function SalesPipelineInner() {
     setIsQuickAddCustomerOpen(false);
   };
 
-  // Quick Add Business Opportunity state for Opportunity form
-  const [businessOpportunities, setBusinessOpportunities] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved =
-          localStorage.getItem('cezcon_opportunity_business_opportunities') ||
-          localStorage.getItem('crm_business_opportunities');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return [
-      'Water Coolers',
-      'HVAC Units',
-      'Chillers & VRF',
-      'Cold Storage',
-      'Duct Cleaning',
-      'Maintenance AMC',
-      'Spare Parts',
-      'Commercial Contracting',
-    ];
-  });
+  // Quick Add Business Opportunity, Type & Owner lists (D1-backed via appConfigApiService)
+  const [businessOpportunities, setBusinessOpportunities] = useState<string[]>([
+    'Water Coolers',
+    'HVAC Units',
+    'Chillers & VRF',
+    'Cold Storage',
+    'Duct Cleaning',
+    'Maintenance AMC',
+    'Spare Parts',
+    'Commercial Contracting',
+  ]);
 
   const [isQuickAddBizOppOpen, setIsQuickAddBizOppOpen] = useState(false);
   const [newBizOppTitle, setNewBizOppTitle] = useState('');
@@ -965,13 +907,10 @@ function SalesPipelineInner() {
     if (!businessOpportunities.includes(title)) {
       const updated = [...businessOpportunities, title];
       setBusinessOpportunities(updated);
-      try {
-        localStorage.setItem('cezcon_opportunity_business_opportunities', JSON.stringify(updated));
-        localStorage.setItem('crm_business_opportunities', JSON.stringify(updated));
-        window.dispatchEvent(new Event('crm_business_opportunities_updated'));
-      } catch (e) {
-        console.error(e);
-      }
+      appConfigApiService
+        .setConfig('cezcon_opportunity_business_opportunities', updated, 'business_opportunities')
+        .then(() => window.dispatchEvent(new Event('crm_business_opportunities_updated')))
+        .catch((err) => console.error(err));
     }
     setOppFormData((prev) => ({ ...prev, businessOpportunity: title }));
     setNewBizOppTitle('');
@@ -980,30 +919,15 @@ function SalesPipelineInner() {
   };
 
   // Quick Add Type state for Opportunity form
-  const [opportunityTypes, setOpportunityTypes] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved =
-          localStorage.getItem('cezcon_opportunity_types') ||
-          localStorage.getItem('crm_opportunity_types');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return [
-      'New Business',
-      'Existing Customer',
-      'Renewal',
-      'Project Tender',
-      'AMC',
-      'Corporate Order',
-      'Trading',
-    ];
-  });
+  const [opportunityTypes, setOpportunityTypes] = useState<string[]>([
+    'New Business',
+    'Existing Customer',
+    'Renewal',
+    'Project Tender',
+    'AMC',
+    'Corporate Order',
+    'Trading',
+  ]);
 
   const [isQuickAddOppTypeOpen, setIsQuickAddOppTypeOpen] = useState(false);
   const [newOppTypeTitle, setNewOppTypeTitle] = useState('');
@@ -1015,13 +939,10 @@ function SalesPipelineInner() {
     if (!opportunityTypes.includes(title)) {
       const updated = [...opportunityTypes, title];
       setOpportunityTypes(updated);
-      try {
-        localStorage.setItem('cezcon_opportunity_types', JSON.stringify(updated));
-        localStorage.setItem('crm_opportunity_types', JSON.stringify(updated));
-        window.dispatchEvent(new Event('crm_opportunity_types_updated'));
-      } catch (e) {
-        console.error(e);
-      }
+      appConfigApiService
+        .setConfig('cezcon_opportunity_types', updated, 'opportunity_types')
+        .then(() => window.dispatchEvent(new Event('crm_opportunity_types_updated')))
+        .catch((err) => console.error(err));
     }
     setOppFormData((prev) => ({ ...prev, type: title }));
     setNewOppTypeTitle('');
@@ -1030,46 +951,29 @@ function SalesPipelineInner() {
   };
 
   // Quick Add Opportunity Owner state for Opportunity form
-  const [opportunityOwners, setOpportunityOwners] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved =
-          localStorage.getItem('cezcon_opportunity_owners') ||
-          localStorage.getItem('crm_opportunity_owners');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            const LEGACY_MOCKS = new Set([
-              'nafal',
-              'shaheer',
-              'muhammed shibil',
-              'shibil',
-              'afsal',
-              'muhammed adhil',
-              'adhil',
-              'shameem',
-              'arun',
-              'system super admin',
-              'mohammed ishaq',
-              'super admin',
-              'nebin benny',
-            ]);
-            const sanitized = parsed.filter(
-              (name: string) => !LEGACY_MOCKS.has(String(name).toLowerCase().trim())
-            );
-            try {
-              localStorage.setItem('cezcon_opportunity_owners', JSON.stringify(sanitized));
-              localStorage.setItem('crm_opportunity_owners', JSON.stringify(sanitized));
-            } catch (err) { }
-            return sanitized;
-          }
-        }
-      } catch (e) {
-        console.error(e);
+  const [opportunityOwners, setOpportunityOwners] = useState<string[]>([]);
+
+  useEffect(() => {
+    Promise.all([
+      appConfigApiService.getConfig<string[]>('cezcon_opportunity_business_opportunities').catch(() => null),
+      appConfigApiService.getConfig<string[]>('cezcon_opportunity_types').catch(() => null),
+      appConfigApiService.getConfig<string[]>('cezcon_opportunity_owners').catch(() => null),
+      appConfigApiService.getConfig<Record<string, string>>('cezcon_saved_terms_templates').catch(() => null),
+    ]).then(([bizOpps, oppTypes, owners, terms]) => {
+      if (Array.isArray(bizOpps) && bizOpps.length > 0) setBusinessOpportunities(bizOpps);
+      if (Array.isArray(oppTypes) && oppTypes.length > 0) setOpportunityTypes(oppTypes);
+      if (Array.isArray(owners) && owners.length > 0) {
+        const LEGACY_MOCKS = new Set([
+          'nafal', 'shaheer', 'muhammed shibil', 'shibil', 'afsal', 'muhammed adhil',
+          'adhil', 'shameem', 'arun', 'system super admin', 'mohammed ishaq', 'super admin', 'nebin benny',
+        ]);
+        setOpportunityOwners(owners.filter((n: string) => !LEGACY_MOCKS.has(String(n).toLowerCase().trim())));
       }
-    }
-    return [];
-  });
+      if (terms && typeof terms === 'object') {
+        setTermsTemplates((prev) => ({ ...prev, ...terms }));
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const LEGACY_MOCKS = new Set(['nafal', 'shaheer', 'super admin', 'nebin benny']);
@@ -1096,13 +1000,10 @@ function SalesPipelineInner() {
     if (!opportunityOwners.includes(name)) {
       const updated = [...opportunityOwners, name];
       setOpportunityOwners(updated);
-      try {
-        localStorage.setItem('cezcon_opportunity_owners', JSON.stringify(updated));
-        localStorage.setItem('crm_opportunity_owners', JSON.stringify(updated));
-        window.dispatchEvent(new Event('crm_opportunity_owners_updated'));
-      } catch (e) {
-        console.error(e);
-      }
+      appConfigApiService
+        .setConfig('cezcon_opportunity_owners', updated, 'opportunity_owners')
+        .then(() => window.dispatchEvent(new Event('crm_opportunity_owners_updated')))
+        .catch((e) => console.error(e));
     }
     setOppFormData((prev) => ({ ...prev, owner: name }));
     setNewOwnerName('');
@@ -1342,19 +1243,8 @@ function SalesPipelineInner() {
   ]);
   const [showAllAdditionalDesc, setShowAllAdditionalDesc] = useState(false);
 
-  // Live CRM & E-Commerce Products Catalog State
-  const [catalogProducts, setCatalogProducts] = useState<ProductSettingItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_products_master_live');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) return parsed;
-        }
-      } catch (e) { }
-    }
-    return [];
-  });
+  // Live CRM & E-Commerce Products Catalog State (D1 + Live E-Commerce API)
+  const [catalogProducts, setCatalogProducts] = useState<ProductSettingItem[]>([]);
   const [activeProductDropdownRowId, setActiveProductDropdownRowId] = useState<string | null>(null);
 
   const [selectedTermsCondition, setSelectedTermsCondition] = useState('');
@@ -1382,20 +1272,6 @@ function SalesPipelineInner() {
     setTimeout(() => setSalesToast(null), 3000);
   };
 
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem('cezcon_saved_terms_templates');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          setTermsTemplates((prev) => ({ ...prev, ...parsed }));
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  }, []);
-
   const handleAddAnotherTerm = () => {
     if (!newTermsTitle.trim() || !newTermsContent.trim()) return;
 
@@ -1403,11 +1279,9 @@ function SalesPipelineInner() {
     const updated = { ...termsTemplates, [title]: newTermsContent };
     setTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService
+      .setConfig('cezcon_saved_terms_templates', updated, 'terms_templates')
+      .catch((e) => console.error(e));
 
     setSelectedTermsCondition(title);
     setTermsAndConditionsText((prev) => {
@@ -1429,11 +1303,9 @@ function SalesPipelineInner() {
     const updated = { ...termsTemplates, [title]: newTermsContent };
     setTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService
+      .setConfig('cezcon_saved_terms_templates', updated, 'terms_templates')
+      .catch((e) => console.error(e));
 
     setSelectedTermsCondition(title);
     setTermsAndConditionsText((prev) => {
@@ -1484,11 +1356,9 @@ function SalesPipelineInner() {
     delete updated[target];
     setTermsTemplates(updated);
 
-    try {
-      localStorage.setItem('cezcon_saved_terms_templates', JSON.stringify(updated));
-    } catch (e) {
-      console.error(e);
-    }
+    appConfigApiService
+      .setConfig('cezcon_saved_terms_templates', updated, 'terms_templates')
+      .catch((e) => console.error(e));
 
     if (selectedTermsCondition === target) {
       setSelectedTermsCondition('');
@@ -1556,36 +1426,26 @@ function SalesPipelineInner() {
     });
   };
 
-  // Live E-Commerce & CRM Products Catalog Sync
+  // Live E-Commerce & D1 CRM Products Catalog Sync
   useEffect(() => {
-    // 1. Initial live fetch from backend
-    getLiveProducts({ limit: 1000 })
-      .then((res) => {
-        if (res.success && Array.isArray(res.products)) {
-          setCatalogProducts(res.products);
-          try {
-            localStorage.setItem('cezcon_products_master_live', JSON.stringify(res.products));
-          } catch (e) { }
-        }
-      })
-      .catch((err) => {
-        console.warn('[Sales] Could not fetch live products:', err);
+    const refreshCatalog = () => {
+      Promise.all([
+        getLiveProducts({ limit: 1000 }).catch(() => ({ success: false, products: [] })),
+        crmCatalogApiService.getCustomProducts().catch(() => []),
+      ]).then(([res, customProds]) => {
+        const merged = [
+          ...(Array.isArray(res?.products) ? res.products : []),
+          ...(Array.isArray(customProds) ? customProds : []),
+        ];
+        setCatalogProducts(merged);
       });
-
-    // 2. Listen to crm_products_updated event (e.g. when Products tab refreshes)
-    const handleProductsUpdated = () => {
-      try {
-        const saved = localStorage.getItem('cezcon_products_master_live');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) setCatalogProducts(parsed);
-        }
-      } catch (e) { }
     };
 
-    window.addEventListener('crm_products_updated', handleProductsUpdated);
+    refreshCatalog();
+
+    window.addEventListener('crm_products_updated', refreshCatalog);
     return () => {
-      window.removeEventListener('crm_products_updated', handleProductsUpdated);
+      window.removeEventListener('crm_products_updated', refreshCatalog);
     };
   }, []);
 
@@ -8607,13 +8467,7 @@ function SalesPipelineInner() {
                         if (confirm(`Are you sure you want to delete proforma invoice ${viewingProforma.piNumber}?`)) {
                           const idToDelete = viewingProforma.id;
                           contextDeleteProforma(idToDelete);
-                          setProformas((prev) => {
-                            const updated = prev.filter((item) => item.id !== idToDelete);
-                            if (typeof window !== 'undefined') {
-                              localStorage.setItem('crm_proforma_invoices', JSON.stringify(updated));
-                            }
-                            return updated;
-                          });
+                          setProformas((prev) => prev.filter((item) => item.id !== idToDelete));
                           setViewingProforma(null);
                         }
                       }}
@@ -9504,13 +9358,7 @@ function SalesPipelineInner() {
                                       setOpenProformaActionId(null);
                                       if (confirm(`Are you sure you want to delete proforma invoice ${p.piNumber}?`)) {
                                         contextDeleteProforma(p.id);
-                                        setProformas((prev) => {
-                                          const updated = prev.filter((item) => item.id !== p.id);
-                                          if (typeof window !== 'undefined') {
-                                            localStorage.setItem('crm_proforma_invoices', JSON.stringify(updated));
-                                          }
-                                          return updated;
-                                        });
+                                        setProformas((prev) => prev.filter((item) => item.id !== p.id));
                                       }
                                     }}
                                     className="w-full px-3 py-1.5 flex items-center gap-2 text-red-600 hover:bg-red-50 transition cursor-pointer text-xs"
@@ -9741,13 +9589,7 @@ function SalesPipelineInner() {
                                         setOpenProformaActionId(null);
                                         if (confirm(`Are you sure you want to delete proforma invoice ${p.piNumber}?`)) {
                                           contextDeleteProforma(p.id);
-                                          setProformas((prev) => {
-                                            const updated = prev.filter((item) => item.id !== p.id);
-                                            if (typeof window !== 'undefined') {
-                                              localStorage.setItem('crm_proforma_invoices', JSON.stringify(updated));
-                                            }
-                                            return updated;
-                                          });
+                                          setProformas((prev) => prev.filter((item) => item.id !== p.id));
                                         }
                                       }}
                                       className="w-full px-3 py-1.5 flex items-center gap-2 text-red-600 hover:bg-red-50 transition cursor-pointer text-xs"

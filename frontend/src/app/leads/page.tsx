@@ -52,6 +52,7 @@ import { LeadMigrationStatusModal } from '@/components/leads/LeadMigrationStatus
 import { authMockService, MockAuthUser } from '@/services/authMockService';
 import { canAccessLead } from '@/services/crmDataScopeService';
 import { userApiService, CrmBackendUser } from '@/services/userApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
 import { ApiError } from '@/lib/apiClient';
 import { CrmLead, LeadRating, LeadStatus } from '@/types/enterprise-crm';
 import { cn } from '@/lib/utils';
@@ -79,7 +80,7 @@ export function LeadsContent() {
     }
   }, [searchParams, router]);
 
-  const { leads, addLead, updateLead, deleteLead, refreshLeads, addCustomer, addOpportunity, users, campaigns } =
+  const { leads, customers, addLead, updateLead, deleteLead, refreshLeads, refreshCustomers, addCustomer, addOpportunity, users, campaigns } =
     useEnterpriseCrm();
 
   // Top Filter Grid State
@@ -139,34 +140,33 @@ export function LeadsContent() {
   const [isQuickAddBizOppOpen, setIsQuickAddBizOppOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [newBizOppTitle, setNewBizOppTitle] = useState('');
-  const [businessOpportunities, setBusinessOpportunities] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_business_opportunities_v2');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed.map((item: any) => (typeof item === 'string' ? item : item.title)).filter(Boolean);
-          }
-        }
-      } catch (e) { }
-    }
-    return [
-      'Chiller Overhaul',
-      'HVAC Installation',
-      'Commercial Construction',
-      'Industrial Cooling',
-      'Facility Maintenance',
-      'Under Warranty Services - UWSR',
-      'Repair and Maintenance of Air Cooler',
-      'Repair & Maintenance of DX Air Conditioners',
-      'Facility Management',
-      'Central Chiller Overhaul & 3-Year Commercial AMC Contract',
-      'Duct Fabrication & Air Distribution Installation',
-      'Building Management System (BMS) Automation',
-      'Other Opportunity',
-    ];
-  });
+  const [businessOpportunities, setBusinessOpportunities] = useState<string[]>([
+    'Chiller Overhaul',
+    'HVAC Installation',
+    'Commercial Construction',
+    'Industrial Cooling',
+    'Facility Maintenance',
+    'Under Warranty Services - UWSR',
+    'Repair and Maintenance of Air Cooler',
+    'Repair & Maintenance of DX Air Conditioners',
+    'Facility Management',
+    'Central Chiller Overhaul & 3-Year Commercial AMC Contract',
+    'Duct Fabrication & Air Distribution Installation',
+    'Building Management System (BMS) Automation',
+    'Other Opportunity',
+  ]);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<any[]>('cezcon_business_opportunities_v2').then((parsed) => {
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        setBusinessOpportunities(parsed.map((item: any) => (typeof item === 'string' ? item : item.title)).filter(Boolean));
+      }
+    });
+    appConfigApiService.getConfig<{ prefix: string; nextNumber: string }>('cezcon_lead_number_config').then((cfg) => {
+      if (cfg?.prefix) setLeadPrefix(cfg.prefix);
+      if (cfg?.nextNumber) setLeadNextNumber(cfg.nextNumber);
+    });
+  }, []);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [uploadOwner, setUploadOwner] = useState('');
   const [uploadSource, setUploadSource] = useState('');
@@ -322,13 +322,7 @@ export function LeadsContent() {
     const isPurchMgr = mgrType.includes('purchase') || mgrId.includes('2');
     const isOpsMgr = mgrType.includes('operation') || mgrId.includes('4');
 
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) { }
-    }
+    const allCrmUsers: any[] = users || [];
 
     const team = allCrmUsers.filter((u) => {
       const uMgr = String(u.managerId || u.reportingManagerId || '').toLowerCase();
@@ -377,39 +371,10 @@ export function LeadsContent() {
     }
 
     return Array.from(memberIdentifiers);
-  }, [currentUser]);
+  }, [currentUser, users]);
 
-  // Comprehensive list of all active registered CRM users for assignment
+  // Comprehensive list of all active registered CRM users strictly from D1
   const assignableUsers = useMemo(() => {
-    let deletedIds: string[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const delRaw = localStorage.getItem('cezcon_crm_deleted_user_ids');
-        if (delRaw) deletedIds = JSON.parse(delRaw);
-      } catch (e) { }
-    }
-
-    const LEGACY_MOCK_IDS = new Set([
-      'usr_shaheer',
-      'usr_shibil',
-      'usr_jismon',
-      'usr_ahsan',
-      'usr_adhil',
-      'usr_afsal',
-      'usr_arun',
-      'usr_shameem',
-      'usr_rashid',
-      'emp_shaheer_001',
-      'emp_adhil_001',
-      'emp_shameem_001',
-      'emp_arun_001',
-      'emp_faisal_001',
-      'usr_shibil_001',
-      'usr_rashid_001',
-      'usr_afsal_001',
-      'usr_shemin_001',
-    ]);
-
     const userMap = new Map<string, { id: string; name: string; role: string; department?: string; avatar?: string; email?: string }>();
 
     // 1. Primary: Server-backed users from D1 database
@@ -425,46 +390,26 @@ export function LeadsContent() {
       }
     });
 
-    // 2. Dynamic users from localStorage (Settings > Users)
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            parsed.forEach((u: any) => {
-              const uId = String(u.id || '');
-              if (
-                deletedIds.includes(uId) ||
-                deletedIds.includes(`usr_${uId}`) ||
-                deletedIds.includes(uId.replace('usr_', '')) ||
-                LEGACY_MOCK_IDS.has(uId)
-              ) {
-                return;
-              }
-              const isActive = u.status === 'Active' || u.isActive === true || u.is_active === 1;
-              if (!isActive) return;
-              const name = u.name?.trim() || u.username?.trim();
-              if (uId && !userMap.has(uId)) {
-                userMap.set(uId, {
-                  id: uId,
-                  name: name || uId,
-                  role: u.profileType || u.employeeType || u.designation || 'Staff',
-                  department: u.department || u.managerType || '',
-                  avatar: u.avatarImage || u.avatarUrl || u.avatar,
-                  email: u.email,
-                });
-              }
-            });
-          }
-        }
-      } catch (e) { }
-    }
+    // 2. Active users from D1 Context
+    (users || []).forEach((u) => {
+      const uId = String(u.id || '');
+      const name = u.name?.trim();
+      if (uId && name && !userMap.has(uId)) {
+        userMap.set(uId, {
+          id: uId,
+          name,
+          role: u.role || 'Staff',
+          department: u.department || '',
+          avatar: u.avatar,
+          email: u.email,
+        });
+      }
+    });
 
     // 3. Users from EnterpriseCrmContext
     users.forEach((u) => {
       const uId = String(u.id || '');
-      if (uId && !LEGACY_MOCK_IDS.has(uId) && !userMap.has(uId) && (u.status === 'Active' || u.status === undefined)) {
+      if (uId && !userMap.has(uId) && (u.status === 'Active' || u.status === undefined)) {
         userMap.set(u.id, {
           id: u.id,
           name: u.name,
@@ -497,17 +442,10 @@ export function LeadsContent() {
 
   // Helper to determine the next lead number (e.g. CTL#1025)
   const getNextLeadNumberValue = (): string => {
-    if (typeof window !== 'undefined') {
-      try {
-        const savedPrefix = localStorage.getItem('cezcon_lead_number_prefix') || 'CTL#';
-        const savedNext = localStorage.getItem('cezcon_lead_next_number');
-        if (savedNext) {
-          return `${savedPrefix}${savedNext}`;
-        }
-      } catch { }
-    }
     const count = (leads && leads.length) || 0;
-    return `CTL#${1001 + count}`;
+    const prefix = leadPrefix || 'CTL#';
+    const nextNum = leadNextNumber ? Number(leadNextNumber) : (1001 + count);
+    return `${prefix}${isNaN(nextNum) ? 1001 + count : nextNum}`;
   };
 
   // Lead Number Settings Modal State (Exact Cezcon CRM layout matching Opportunity Number)
@@ -541,12 +479,9 @@ export function LeadsContent() {
     e.preventDefault();
     const newCode = `${leadPrefix}${leadNextNumber}`;
     setNewLead((prev) => ({ ...prev, leadNumber: newCode }));
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('cezcon_lead_number_prefix', leadPrefix);
-        localStorage.setItem('cezcon_lead_next_number', leadNextNumber);
-      } catch { }
-    }
+    appConfigApiService
+      .setConfig('cezcon_lead_number_config', { prefix: leadPrefix, nextNumber: leadNextNumber }, 'lead_numbering')
+      .catch(() => {});
     setIsLeadNumModalOpen(false);
   };
 
@@ -633,13 +568,7 @@ export function LeadsContent() {
 
   // Filtered Leads Calculation
   const filteredLeads = useMemo(() => {
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) { }
-    }
+    const allCrmUsers: any[] = users || [];
 
     return leads.filter((lead) => {
       // 🛡️ Centralized Role Hierarchy & Department Scope Enforcement
@@ -714,57 +643,12 @@ export function LeadsContent() {
       return matchedUser.avatar;
     }
 
-    // 2. Direct read from localStorage (cezcon_crm_users_list)
-    if (typeof window !== 'undefined') {
-      try {
-        const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-        if (storedUsersRaw) {
-          const parsed = JSON.parse(storedUsersRaw);
-          if (Array.isArray(parsed)) {
-            const found = parsed.find(
-              (u: any) =>
-                (u.name && u.name.trim().toLowerCase() === clean) ||
-                (u.username && u.username.trim().toLowerCase() === clean) ||
-                (u.email && u.email.trim().toLowerCase() === clean)
-            );
-            if (found && (found.avatarImage || found.avatarUrl || found.avatar)) {
-              return found.avatarImage || found.avatarUrl || found.avatar;
-            }
-          }
-        }
-
-        // 3. Check crm_admin_accounts_list
-        const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-        if (storedAdminsRaw) {
-          const parsedAdmins = JSON.parse(storedAdminsRaw);
-          if (Array.isArray(parsedAdmins)) {
-            const foundAdmin = parsedAdmins.find(
-              (a: any) =>
-                (a.name && a.name.trim().toLowerCase() === clean) ||
-                (a.email && a.email.trim().toLowerCase() === clean)
-            );
-            if (foundAdmin && (foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage)) {
-              return foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage;
-            }
-          }
-        }
-
-        // 4. Check cool_crm_auth
-        const authRaw = localStorage.getItem('cool_crm_auth');
-        if (authRaw) {
-          const authUser = JSON.parse(authRaw);
-          if (
-            authUser &&
-            (authUser.name?.trim().toLowerCase() === clean || authUser.email?.trim().toLowerCase() === clean)
-          ) {
-            if (authUser.avatar || authUser.avatarImage) {
-              return authUser.avatar || authUser.avatarImage;
-            }
-          }
-        }
-      } catch (e) {
-        console.error('getEmployeePhoto error:', e);
-      }
+    if (
+      currentUser &&
+      (currentUser.name?.trim().toLowerCase() === clean || currentUser.email?.trim().toLowerCase() === clean) &&
+      (currentUser.avatar || (currentUser as any).avatarImage)
+    ) {
+      return currentUser.avatar || (currentUser as any).avatarImage;
     }
 
     return null;
@@ -881,7 +765,7 @@ export function LeadsContent() {
     try {
       const effectiveLeadNumber = newLead.leadNumber || getNextLeadNumberValue();
 
-      await addLead({
+      const createdLead = await addLead({
         leadNumber: effectiveLeadNumber,
         leadDate: newLead.leadDate || new Date().toLocaleDateString('en-GB').replace(/\//g, '-'),
         assignedDate: newLead.leadDate || new Date().toLocaleDateString('en-GB').replace(/\//g, '-'),
@@ -895,6 +779,12 @@ export function LeadsContent() {
           phone: mainPhone,
           email: newLead.email.trim(),
           whatsapp: cleanPersonal ? `${newLead.personalMobileCode} ${cleanPersonal}` : mainPhone,
+          salutation: newLead.contactPrefix || 'Mr.',
+          designation: newLead.designation.trim() || undefined,
+          personalMobile: cleanPersonal ? `${newLead.personalMobileCode} ${cleanPersonal}` : undefined,
+          nationality: newLead.nationality.trim() || undefined,
+          telephone: newLead.tel.trim() ? `${newLead.telCode} ${newLead.tel.trim()}` : undefined,
+          website: newLead.website.trim() || undefined,
         },
         leadSpecification: newLead.comments || newLead.businessOpportunity || 'Enquiry',
         createdBy: effectiveCreatedBy,
@@ -911,13 +801,60 @@ export function LeadsContent() {
         lastActivityTimeAgo: 'Just now',
         value: 0,
         source: newLead.source || 'Website Inbound',
+        sourceName: newLead.sourceName.trim() || undefined,
         campaign: newLead.campaign || 'SIMPLE LIFE - 2025',
         businessOpportunity: newLead.businessOpportunity || 'HVAC Installation',
+        location: newLead.location.trim() || 'Dubai, UAE',
+        comments: newLead.comments.trim() || undefined,
         tags: [
           effectiveLeadNumber,
           ...(newLead.leadTags ? newLead.leadTags.split(',').map((t) => t.trim()) : ['New Lead']),
         ].filter(Boolean),
       });
+
+      // Automatically ensure matching Customer exists in D1 when Lead is submitted
+      const autoCreatedOnServer = Boolean((createdLead as any)?.__autoCreatedCustomer);
+      const customerAlreadyExists = (customers || []).some(
+        (c) =>
+          (c.customerName || c.companyName || '').trim().toLowerCase() === companyDisplayName.toLowerCase()
+      );
+      if (!autoCreatedOnServer && !customerAlreadyExists) {
+        try {
+          await addCustomer({
+            customerName: companyDisplayName.toUpperCase(),
+            companyName: companyDisplayName,
+            contactPerson: contactDisplayName,
+            salutation: newLead.contactPrefix || 'Mr.',
+            phone: mainPhone,
+            mobile: cleanPersonal ? `${newLead.personalMobileCode} ${cleanPersonal}` : undefined,
+            email: newLead.email.trim() || undefined,
+            website: newLead.website.trim() || undefined,
+            location: newLead.location.trim() || 'Dubai, UAE',
+            address: newLead.location.trim() || undefined,
+            city: 'Dubai',
+            country: 'United Arab Emirates',
+            status: 'Active',
+            type: 'Customer',
+            source: newLead.source || 'Website Inbound',
+            sourceName: newLead.sourceName.trim() || undefined,
+            campaign: newLead.campaign || undefined,
+            comments: newLead.comments.trim() || undefined,
+            owner: enteredOwner,
+            ownerId: effectiveOwnerId,
+            ownerAvatar: ownerAvatarImg,
+            createdFromLeadId: createdLead.id,
+            totalSpend: 0,
+            outstanding: 0,
+            totalDeals: 0,
+            openEnquiries: 1,
+            lastActivity: `Auto-created from Lead ${effectiveLeadNumber}`,
+          } as any);
+        } catch (custErr) {
+          console.warn('[Leads] Automatic customer creation fallback notice:', custErr);
+        }
+      } else {
+        refreshCustomers?.().catch(() => {});
+      }
 
       // Calculate next sequential number for subsequent lead creation
       let nextLeadNo = 'CTL#1002';
@@ -927,12 +864,11 @@ export function LeadsContent() {
         const num = parseInt(numMatch[2], 10);
         const nextDigits = String(num + 1).padStart(numMatch[2].length, '0');
         nextLeadNo = `${prefix}${nextDigits}`;
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('cezcon_lead_number_prefix', prefix);
-            localStorage.setItem('cezcon_lead_next_number', nextDigits);
-          } catch { }
-        }
+        setLeadPrefix(prefix);
+        setLeadNextNumber(nextDigits);
+        appConfigApiService
+          .setConfig('cezcon_lead_number_config', { prefix, nextNumber: nextDigits }, 'lead_numbering')
+          .catch(() => {});
       }
 
       setFormErrors({});
@@ -1867,25 +1803,24 @@ export function LeadsContent() {
                   if (!updatedList.includes(trimmed)) {
                     updatedList = [trimmed, ...updatedList];
                     setBusinessOpportunities(updatedList);
-                    try {
-                      const currentSavedRaw = localStorage.getItem('cezcon_business_opportunities_v2');
-                      let currentSaved: any[] = [];
-                      if (currentSavedRaw) {
-                        currentSaved = JSON.parse(currentSavedRaw);
-                      }
-                      const exists = currentSaved.some(
-                        (item: any) =>
-                          (typeof item === 'string' ? item : item.title)?.toLowerCase() ===
-                          trimmed.toLowerCase()
-                      );
-                      if (!exists) {
-                        const newItem = { id: Date.now(), title: trimmed };
-                        localStorage.setItem(
-                          'cezcon_business_opportunities_v2',
-                          JSON.stringify([newItem, ...currentSaved])
+                    appConfigApiService
+                      .getConfig<any[]>('cezcon_business_opportunities_v2')
+                      .then((saved) => {
+                        const existing = Array.isArray(saved) ? saved : [];
+                        const exists = existing.some(
+                          (item: any) =>
+                            (typeof item === 'string' ? item : item.title)?.toLowerCase() ===
+                            trimmed.toLowerCase()
                         );
-                      }
-                    } catch (err) { }
+                        if (!exists) {
+                          return appConfigApiService.setConfig(
+                            'cezcon_business_opportunities_v2',
+                            [{ id: Date.now(), title: trimmed }, ...existing],
+                            'business_opportunities'
+                          );
+                        }
+                      })
+                      .catch(() => {});
                   }
 
                   setNewLead((prev) => ({ ...prev, businessOpportunity: trimmed }));
@@ -3102,16 +3037,20 @@ export function LeadsContent() {
                           <div className="flex items-center gap-1.5">
                             <a
                               href={`/leads/${lead.id}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                window.open(`/leads/${lead.id}`, '_blank');
+                              }}
                               className="font-bold text-[#1877F2] hover:underline cursor-pointer text-left text-xs uppercase"
                             >
                               {lead.contactDetails.name}
                             </a>
                             <a
                               href={`/leads/${lead.id}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                window.open(`/leads/${lead.id}`, '_blank');
+                              }}
                               className="text-[#1877F2] hover:text-blue-800 cursor-pointer inline-flex items-center justify-center"
                               title="View details in new tab"
                             >

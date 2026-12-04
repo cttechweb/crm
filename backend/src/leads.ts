@@ -503,7 +503,93 @@ leadsApp.post('/', async (c) => {
     // Fetch newly created record
     const created = await c.env.DB.prepare('SELECT * FROM leads WHERE id = ?').bind(id).first<LeadRow>();
 
-    return c.json({ success: true, lead: created }, 201);
+    // Automatically create Customer in D1 from Lead submission if not already present
+    let autoCreatedCustomer: Record<string, unknown> | null = null;
+    try {
+      const normalizedCustName = contactCompany.trim().toUpperCase();
+      const existingCust = await c.env.DB.prepare(
+        'SELECT id FROM customers WHERE is_deleted = 0 AND LOWER(TRIM(customer_name)) = LOWER(TRIM(?)) LIMIT 1'
+      )
+        .bind(normalizedCustName)
+        .first<{ id: string }>();
+
+      if (!existingCust && normalizedCustName) {
+        const custId = `cust_${crypto.randomUUID().replace(/-/g, '')}`;
+        const custSlResult = await c.env.DB.prepare(
+          'SELECT COALESCE(MAX(sl_no), 0) + 1 AS next_sl FROM customers'
+        ).first<{ next_sl: number }>();
+        const custSlNo = custSlResult?.next_sl ?? 1;
+        const todayIso = new Date().toISOString().split('T')[0];
+
+        await c.env.DB.prepare(
+          `INSERT INTO customers (
+            id, sl_no, customer_name, company_name, contact_person, salutation, email, phone,
+            mobile, website, address, city, state_region, country, location, status, type,
+            key_customer, is_supplier, source, source_name, campaign, comments,
+            owner_id, owner_name, owner_avatar, created_by_id, created_by_name,
+            created_from_lead_id, assigned_date, date, total_spend, outstanding, total_deals,
+            open_enquiries, last_enquiry, last_order, last_activity, is_deleted
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            0, 0, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, 0, 0, 0,
+            1, ?, 'No order till the date.', 'Auto-created from Lead', 0
+          )`
+        )
+          .bind(
+            custId,
+            custSlNo,
+            normalizedCustName,
+            contactCompany.trim(),
+            contactName,
+            (typeof body.contact_salutation === 'string' && body.contact_salutation.trim()) || 'Mr.',
+            typeof body.contact_email === 'string' && body.contact_email.trim() ? body.contact_email.trim() : null,
+            contactPhone,
+            typeof body.contact_personal_mobile === 'string' && body.contact_personal_mobile.trim() ? body.contact_personal_mobile.trim() : null,
+            typeof body.contact_website === 'string' && body.contact_website.trim() ? body.contact_website.trim() : null,
+            typeof body.location === 'string' && body.location.trim() ? body.location.trim() : null,
+            'Dubai',
+            'Dubai',
+            'United Arab Emirates',
+            typeof body.location === 'string' && body.location.trim() ? body.location.trim() : 'Dubai, UAE',
+            'Active',
+            'Customer',
+            typeof body.source === 'string' && body.source.trim() ? body.source.trim() : 'Direct Outreach',
+            typeof body.source_name === 'string' && body.source_name.trim() ? body.source_name.trim() : null,
+            typeof body.campaign === 'string' && body.campaign.trim() ? body.campaign.trim() : null,
+            comments,
+            ownerId,
+            ownerName,
+            typeof body.owner_avatar === 'string' && body.owner_avatar.trim() ? body.owner_avatar.trim() : null,
+            createdById,
+            createdByName,
+            id,
+            leadDate,
+            todayIso,
+            todayIso
+          )
+          .run();
+
+        autoCreatedCustomer = await c.env.DB.prepare('SELECT * FROM customers WHERE id = ?')
+          .bind(custId)
+          .first<Record<string, unknown>>();
+      }
+    } catch (custSyncErr) {
+      // Non-fatal in isolated schema environments (e.g. unit tests loading only 0003_create_leads.sql)
+      console.warn('[POST /api/leads] Auto-customer creation skipped:', custSyncErr);
+    }
+
+    return c.json(
+      {
+        success: true,
+        lead: created,
+        customer: autoCreatedCustomer,
+        customer_created: Boolean(autoCreatedCustomer),
+      },
+      201
+    );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Database insertion failed';
     return c.json({ success: false, code: 'DATABASE_ERROR', message }, 500);

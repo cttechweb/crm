@@ -321,36 +321,6 @@ export const taskApiService = {
    * Never deletes or wipes local storage data.
    */
   async migrateLocalTasksToDatabase(): Promise<{ synced: number; skipped: number }> {
-    if (typeof window === 'undefined') return { synced: 0, skipped: 0 };
-
-    try {
-      const stored = localStorage.getItem('crm_tasks_data');
-      if (!stored) return { synced: 0, skipped: 0 };
-
-      const parsed = JSON.parse(stored);
-      if (!Array.isArray(parsed) || parsed.length === 0) return { synced: 0, skipped: 0 };
-
-      const res = await apiClient.post<{
-        success: boolean;
-        synced: number;
-        skipped: number;
-      }>('/api/tasks/sync-batch', { body: { tasks: parsed } });
-
-      if (res && res.success) {
-        localStorage.setItem(
-          'crm_tasks_sync_meta',
-          JSON.stringify({
-            syncedAt: new Date().toISOString(),
-            syncedCount: res.synced,
-            skippedCount: res.skipped,
-          })
-        );
-        return { synced: res.synced, skipped: res.skipped };
-      }
-      return { synced: 0, skipped: 0 };
-    } catch (e) {
-      console.warn('[taskApiService] Local storage tasks migration encountered error:', e);
-      return { synced: 0, skipped: 0 };
-    }
+    return { synced: 0, skipped: 0 };
   },
 };

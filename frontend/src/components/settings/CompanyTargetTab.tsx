@@ -14,15 +14,7 @@ export interface MonthlyCompanyTarget {
 }
 
 export function CompanyTargetTab() {
-  const [targetList, setTargetList] = useState<MonthlyCompanyTarget[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_company_targets_v2');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return [];
-  });
+  const [targetList, setTargetList] = useState<MonthlyCompanyTarget[]>([]);
 
   // Form inputs
   const [targetMonth, setTargetMonth] = useState('SEP 2026 TO SEP 2026');
@@ -45,11 +37,7 @@ export function CompanyTargetTab() {
       try {
         const serverTargets = await companyTargetApiService.getCompanyTargets();
         if (isMounted) {
-          if (serverTargets.length > 0) {
-            setTargetList(serverTargets);
-          } else if (targetList.length > 0) {
-            companyTargetApiService.syncBatchCompanyTargets(targetList).catch(() => {});
-          }
+          setTargetList(serverTargets);
         }
       } catch (e) {
         console.warn('Failed to load company targets from API:', e);
@@ -68,9 +56,6 @@ export function CompanyTargetTab() {
 
   const saveTargets = (updated: MonthlyCompanyTarget[]) => {
     setTargetList(updated);
-    try {
-      localStorage.setItem('cezcon_company_targets_v2', JSON.stringify(updated));
-    } catch (e) {}
   };
 
   const handleFormSubmit = async (e: React.FormEvent) => {

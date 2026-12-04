@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { ORDER_STATUSES, CEZCON_ORDER_TYPES_DATA } from '@/data/settingsMockData';
 import { OrderStatusItem, OrderTypeItem } from '@/types/settings';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 const PRESET_STATUS_COLORS = [
   { label: 'Green', hex: '#22c55e' },
@@ -72,17 +73,16 @@ export function OrderSettingsTab({ initialSubTab = 'type' }: { initialSubTab?: s
   // ----------------------------------------------------
   // 1. ORDER STATUS STATE (Cezcon Two-Column Layout)
   // ----------------------------------------------------
-  const [statuses, setStatuses] = useState<OrderStatusItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_order_statuses_v2');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to load order statuses', e);
-      }
-    }
-    return DEFAULT_CEZCON_ORDER_STATUSES;
-  });
+  const [statuses, setStatuses] = useState<OrderStatusItem[]>(DEFAULT_CEZCON_ORDER_STATUSES);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<OrderStatusItem[]>('cezcon_order_statuses_v2').then((saved) => {
+      if (Array.isArray(saved) && saved.length > 0) setStatuses(saved);
+    });
+    appConfigApiService.getConfig<OrderTypeItem[]>('cezcon_order_types_list').then((saved) => {
+      if (Array.isArray(saved) && saved.length > 0) setOrderTypes(saved);
+    });
+  }, []);
 
   const [sortableStatuses, setSortableStatuses] = useState<OrderStatusItem[]>([]);
   const [statusSearch, setStatusSearch] = useState('');
@@ -103,17 +103,7 @@ export function OrderSettingsTab({ initialSubTab = 'type' }: { initialSubTab?: s
   // ----------------------------------------------------
   // 2. ORDER TYPE STATE (Cezcon Single-Table Layout)
   // ----------------------------------------------------
-  const [orderTypes, setOrderTypes] = useState<OrderTypeItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_order_types_list');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {
-        console.error('Failed to load order types', e);
-      }
-    }
-    return CEZCON_ORDER_TYPES_DATA;
-  });
+  const [orderTypes, setOrderTypes] = useState<OrderTypeItem[]>(CEZCON_ORDER_TYPES_DATA);
 
   const [typeSearch, setTypeSearch] = useState('');
   const [typeRowsPerPage, setTypeRowsPerPage] = useState(10);
@@ -152,11 +142,9 @@ export function OrderSettingsTab({ initialSubTab = 'type' }: { initialSubTab?: s
   // ----------------------------------------------------
   const saveStatuses = (updated: OrderStatusItem[]) => {
     setStatuses(updated);
-    try {
-      localStorage.setItem('cezcon_order_statuses_v2', JSON.stringify(updated));
-    } catch (e) {
-      console.error('Failed to save order statuses', e);
-    }
+    appConfigApiService.setConfig('cezcon_order_statuses_v2', updated, 'order_statuses').catch((e) =>
+      console.error('Failed to save order statuses to D1:', e)
+    );
   };
 
   const handleOpenAddStatus = () => {
@@ -264,11 +252,9 @@ export function OrderSettingsTab({ initialSubTab = 'type' }: { initialSubTab?: s
   // ----------------------------------------------------
   const saveOrderTypes = (updated: OrderTypeItem[]) => {
     setOrderTypes(updated);
-    try {
-      localStorage.setItem('cezcon_order_types_list', JSON.stringify(updated));
-    } catch (e) {
-      console.error('Failed to save order types', e);
-    }
+    appConfigApiService.setConfig('cezcon_order_types_list', updated, 'order_types').catch((e) =>
+      console.error('Failed to save order types to D1:', e)
+    );
   };
 
   const handleOpenAddType = () => {

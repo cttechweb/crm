@@ -244,7 +244,20 @@ customersApp.post('/', async (c) => {
   if (user.role === 'SUPER_ADMIN' || user.role === 'ADMIN') {
     if (typeof body.owner_id === 'string' && body.owner_id.trim()) {
       ownerId = body.owner_id.trim();
-      ownerName = typeof body.owner_name === 'string' && body.owner_name.trim() ? body.owner_name.trim() : ownerId;
+      const targetUser = await c.env.DB.prepare('SELECT id, full_name FROM users WHERE id = ? LIMIT 1')
+        .bind(ownerId)
+        .first<{ id: string; full_name: string }>();
+      ownerName = targetUser?.full_name || (typeof body.owner_name === 'string' && body.owner_name.trim() ? body.owner_name.trim() : ownerId);
+    } else if (typeof body.owner_name === 'string' && body.owner_name.trim() && body.owner_name.trim() !== user.full_name) {
+      const matched = await c.env.DB.prepare('SELECT id, full_name FROM users WHERE full_name = ? OR email = ? LIMIT 1')
+        .bind(body.owner_name.trim(), body.owner_name.trim())
+        .first<{ id: string; full_name: string }>();
+      if (matched) {
+        ownerId = matched.id;
+        ownerName = matched.full_name;
+      } else {
+        ownerName = body.owner_name.trim();
+      }
     }
   } else if (user.role === 'MANAGER') {
     if (typeof body.owner_id === 'string' && body.owner_id.trim() && body.owner_id.trim() !== user.id) {
@@ -258,6 +271,17 @@ customersApp.post('/', async (c) => {
       }
       ownerId = targetOwnerId;
       ownerName = typeof body.owner_name === 'string' && body.owner_name.trim() ? body.owner_name.trim() : ownerId;
+    } else if (typeof body.owner_name === 'string' && body.owner_name.trim() && body.owner_name.trim() !== user.full_name) {
+      const matched = await c.env.DB.prepare('SELECT id, full_name FROM users WHERE full_name = ? OR email = ? LIMIT 1')
+        .bind(body.owner_name.trim(), body.owner_name.trim())
+        .first<{ id: string; full_name: string }>();
+      if (matched) {
+        const inScope = await isOwnerInManagerScope(user, matched.id, c.env.DB);
+        if (inScope) {
+          ownerId = matched.id;
+          ownerName = matched.full_name;
+        }
+      }
     }
   }
   // Employees are strictly forced to ownerId = user.id

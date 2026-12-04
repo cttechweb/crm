@@ -39,61 +39,22 @@ export interface CompanySettingsData {
 
 export const companySettingsService = {
   async getCompanySettings(): Promise<CompanySettingsData> {
-    try {
-      const res = await apiClient.get<{ success: boolean; company: any }>('/api/settings/company');
-      if (res && res.company) {
-        const c = res.company;
-        const mapped: CompanySettingsData = {
-          companyName: c.company_name || 'Cool Technologies LLC',
-          legalEntity: c.legal_entity || 'Cool Technologies LLC',
-          trn: c.trn || '100349284900003',
-          operatingRegion: c.operating_region || 'United Arab Emirates (AED / +971)',
-          primaryEmail: c.primary_email || 'support@cooltechuae.com',
-          phone: c.phone || '+971 4 000 0000',
-          address: c.address || 'Dubai, United Arab Emirates',
-          currency: c.currency || 'AED',
-          vatRate: typeof c.vat_rate === 'number' ? c.vat_rate : 5.0,
-        };
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_company_settings', JSON.stringify(mapped));
-          } catch {}
-        }
-        return mapped;
-      }
-    } catch {
-      // Local fallback
-    }
-
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('crm_company_settings');
-        if (cached) return JSON.parse(cached);
-      } catch {}
-    }
-
+    const res = await apiClient.get<{ success: boolean; company: any }>('/api/settings/company');
+    const c = res?.company || {};
     return {
-      companyName: 'Cool Technologies LLC',
-      legalEntity: 'Cool Technologies LLC',
-      trn: '100349284900003',
-      operatingRegion: 'United Arab Emirates (AED / +971)',
-      primaryEmail: 'support@cooltechuae.com',
-      phone: '+971 4 000 0000',
-      address: 'Dubai, United Arab Emirates',
-      currency: 'AED',
-      vatRate: 5.0,
+      companyName: c.company_name || 'Cool Technologies LLC',
+      legalEntity: c.legal_entity || 'Cool Technologies LLC',
+      trn: c.trn || '100349284900003',
+      operatingRegion: c.operating_region || 'United Arab Emirates (AED / +971)',
+      primaryEmail: c.primary_email || 'support@cooltechuae.com',
+      phone: c.phone || '+971 4 000 0000',
+      address: c.address || 'Dubai, United Arab Emirates',
+      currency: c.currency || 'AED',
+      vatRate: typeof c.vat_rate === 'number' ? c.vat_rate : 5.0,
     };
   },
 
   async updateCompanySettings(data: Partial<CompanySettingsData>): Promise<CompanySettingsData> {
-    if (typeof window !== 'undefined') {
-      try {
-        const current = localStorage.getItem('crm_company_settings');
-        const merged = current ? { ...JSON.parse(current), ...data } : data;
-        localStorage.setItem('crm_company_settings', JSON.stringify(merged));
-      } catch {}
-    }
-
     try {
       const res = await apiClient.put<{ success: boolean; company: any }>('/api/settings/company', {
         company_name: data.companyName,
@@ -107,37 +68,24 @@ export const companySettingsService = {
         vat_rate: data.vatRate,
       });
 
-      if (res && res.company) {
-        const c = res.company;
-        return {
-          companyName: c.company_name,
-          legalEntity: c.legal_entity,
-          trn: c.trn,
-          operatingRegion: c.operating_region,
-          primaryEmail: c.primary_email,
-          phone: c.phone,
-          address: c.address,
-          currency: c.currency,
-          vatRate: c.vat_rate,
-        };
-      }
+      const c = res?.company || {};
+      return {
+        companyName: c.company_name || data.companyName || 'Cool Technologies LLC',
+        legalEntity: c.legal_entity || data.legalEntity || 'Cool Technologies LLC',
+        trn: c.trn || data.trn || '100349284900003',
+        operatingRegion: c.operating_region || data.operatingRegion || 'United Arab Emirates (AED / +971)',
+        primaryEmail: c.primary_email || data.primaryEmail || 'support@cooltechuae.com',
+        phone: c.phone || data.phone,
+        address: c.address || data.address,
+        currency: c.currency || data.currency || 'AED',
+        vatRate: c.vat_rate ?? data.vatRate ?? 5.0,
+      };
     } catch (err: unknown) {
       if (err instanceof ApiError && err.status === 403) {
         throw new Error('Only Administrators can update corporate company settings.');
       }
+      throw err;
     }
-
-    return {
-      companyName: data.companyName || 'Cool Technologies LLC',
-      legalEntity: data.legalEntity || 'Cool Technologies LLC',
-      trn: data.trn || '100349284900003',
-      operatingRegion: data.operatingRegion || 'United Arab Emirates (AED / +971)',
-      primaryEmail: data.primaryEmail || 'support@cooltechuae.com',
-      phone: data.phone,
-      address: data.address,
-      currency: data.currency || 'AED',
-      vatRate: data.vatRate ?? 5.0,
-    };
   },
 };
 
@@ -166,33 +114,12 @@ export const systemSettingsService = {
 // ============================================================================
 export const leadSourceApiService = {
   async getLeadSources(): Promise<CezconSourceItem[]> {
-    try {
-      const res = await apiClient.get<{ success: boolean; sources: any[] }>('/api/settings/lead-sources');
-      if (res && Array.isArray(res.sources) && res.sources.length > 0) {
-        const mapped = res.sources.map((s) => ({
-          id: s.id,
-          name: s.name,
-          active: Boolean(s.is_active),
-        }));
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_lead_sources_data', JSON.stringify(mapped));
-          } catch {}
-        }
-        return mapped;
-      }
-    } catch {
-      // Local fallback
-    }
-
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('crm_lead_sources_data');
-        if (cached) return JSON.parse(cached);
-      } catch {}
-    }
-
-    return [];
+    const res = await apiClient.get<{ success: boolean; sources: any[] }>('/api/settings/lead-sources');
+    return (res?.sources || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      active: Boolean(s.is_active),
+    }));
   },
 
   async createLeadSource(name: string, sortOrder: number = 0): Promise<CezconSourceItem> {
@@ -228,33 +155,12 @@ export const leadSourceApiService = {
 
 export const industryApiService = {
   async getIndustries(): Promise<CezconIndustryItem[]> {
-    try {
-      const res = await apiClient.get<{ success: boolean; industries: any[] }>('/api/settings/industries');
-      if (res && Array.isArray(res.industries) && res.industries.length > 0) {
-        const mapped = res.industries.map((ind) => ({
-          id: ind.id,
-          name: ind.name,
-          active: Boolean(ind.is_active),
-        }));
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_industries_data', JSON.stringify(mapped));
-          } catch {}
-        }
-        return mapped;
-      }
-    } catch {
-      // Local fallback
-    }
-
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('crm_industries_data');
-        if (cached) return JSON.parse(cached);
-      } catch {}
-    }
-
-    return [];
+    const res = await apiClient.get<{ success: boolean; industries: any[] }>('/api/settings/industries');
+    return (res?.industries || []).map((ind) => ({
+      id: ind.id,
+      name: ind.name,
+      active: Boolean(ind.is_active),
+    }));
   },
 
   async createIndustry(name: string, sortOrder: number = 0): Promise<CezconIndustryItem> {
@@ -305,51 +211,20 @@ export interface FrontendUserTarget {
 
 export const userTargetApiService = {
   async getUserTargets(year: number = 2026): Promise<FrontendUserTarget[]> {
-    try {
-      const res = await apiClient.get<{ success: boolean; targets: any[] }>(`/api/targets/users?year=${year}`);
-      if (res && Array.isArray(res.targets) && res.targets.length > 0) {
-        const mapped: FrontendUserTarget[] = res.targets.map((t) => ({
-          id: t.id,
-          name: t.user_name,
-          role: t.role || 'Sales Representative',
-          deals: t.deals || 0,
-          targetRev: t.target_rev || 0,
-          closedRev: t.closed_rev || 0,
-          period: t.period || 'Q1 - 2026',
-          year: t.year || 2026,
-        }));
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('crm_user_targets_data', JSON.stringify(mapped));
-          } catch {}
-        }
-        return mapped;
-      }
-    } catch {
-      // Local fallback
-    }
-
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('crm_user_targets_data');
-        if (cached) return JSON.parse(cached);
-      } catch {}
-    }
-
-    return [];
+    const res = await apiClient.get<{ success: boolean; targets: any[] }>(`/api/targets/users?year=${year}`);
+    return (res?.targets || []).map((t) => ({
+      id: t.id,
+      name: t.user_name,
+      role: t.role || 'Sales Representative',
+      deals: t.deals || 0,
+      targetRev: t.target_rev || 0,
+      closedRev: t.closed_rev || 0,
+      period: t.period || 'Q1 - 2026',
+      year: t.year || 2026,
+    }));
   },
 
   async saveUserTarget(target: FrontendUserTarget): Promise<FrontendUserTarget> {
-    // Preserve local copy
-    if (typeof window !== 'undefined') {
-      try {
-        const current = localStorage.getItem('crm_user_targets_data');
-        const list: FrontendUserTarget[] = current ? JSON.parse(current) : [];
-        const filtered = list.filter((item) => item.name.toLowerCase() !== target.name.toLowerCase());
-        localStorage.setItem('crm_user_targets_data', JSON.stringify([target, ...filtered]));
-      } catch {}
-    }
-
     const res = await apiClient.post<{ success: boolean; target: any }>('/api/targets/users', {
       name: target.name,
       role: target.role,
@@ -407,36 +282,15 @@ export interface FrontendCompanyTarget {
 
 export const companyTargetApiService = {
   async getCompanyTargets(): Promise<FrontendCompanyTarget[]> {
-    try {
-      const res = await apiClient.get<{ success: boolean; targets: any[] }>('/api/targets/company');
-      if (res && Array.isArray(res.targets) && res.targets.length > 0) {
-        const mapped: FrontendCompanyTarget[] = res.targets.map((t) => ({
-          id: t.id,
-          month: t.month,
-          saleTarget: Number(t.sale_target) || 0,
-          profitTarget: t.profit_target !== null ? Number(t.profit_target) : undefined,
-          invoiceTarget: t.invoice_target !== null ? Number(t.invoice_target) : undefined,
-          collectionTarget: t.collection_target !== null ? Number(t.collection_target) : undefined,
-        }));
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('cezcon_company_targets_v2', JSON.stringify(mapped));
-          } catch {}
-        }
-        return mapped;
-      }
-    } catch {
-      // Local fallback
-    }
-
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('cezcon_company_targets_v2');
-        if (cached) return JSON.parse(cached);
-      } catch {}
-    }
-
-    return [];
+    const res = await apiClient.get<{ success: boolean; targets: any[] }>('/api/targets/company');
+    return (res?.targets || []).map((t) => ({
+      id: t.id,
+      month: t.month,
+      saleTarget: Number(t.sale_target) || 0,
+      profitTarget: t.profit_target !== null ? Number(t.profit_target) : undefined,
+      invoiceTarget: t.invoice_target !== null ? Number(t.invoice_target) : undefined,
+      collectionTarget: t.collection_target !== null ? Number(t.collection_target) : undefined,
+    }));
   },
 
   async createCompanyTarget(target: Omit<FrontendCompanyTarget, 'id'> & { id?: string | number }): Promise<FrontendCompanyTarget> {
@@ -503,37 +357,16 @@ export const companyTargetApiService = {
 // ============================================================================
 export const opportunityStageApiService = {
   async getOpportunityStages(): Promise<CezconOpportunityStage[]> {
-    try {
-      const res = await apiClient.get<{ success: boolean; stages: any[] }>('/api/opportunity-stages');
-      if (res && Array.isArray(res.stages) && res.stages.length > 0) {
-        const mapped: CezconOpportunityStage[] = res.stages.map((s) => ({
-          id: s.id,
-          name: s.name,
-          abbreviation: s.abbreviation,
-          color: s.color,
-          textColor: s.text_color || s.color,
-          probability: s.probability,
-          order: s.stage_order,
-        }));
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('cezcon_opportunity_stages', JSON.stringify(mapped));
-          } catch {}
-        }
-        return mapped;
-      }
-    } catch {
-      // Local fallback
-    }
-
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('cezcon_opportunity_stages');
-        if (cached) return JSON.parse(cached);
-      } catch {}
-    }
-
-    return [];
+    const res = await apiClient.get<{ success: boolean; stages: any[] }>('/api/opportunity-stages');
+    return (res?.stages || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      abbreviation: s.abbreviation,
+      color: s.color,
+      textColor: s.text_color || s.color,
+      probability: s.probability,
+      order: s.stage_order,
+    }));
   },
 
   async createOpportunityStage(stage: Omit<CezconOpportunityStage, 'id'>): Promise<CezconOpportunityStage> {
@@ -595,34 +428,13 @@ export const opportunityStageApiService = {
 // ============================================================================
 export const opportunityLostReasonApiService = {
   async getOpportunityLostReasons(): Promise<CezconLostReason[]> {
-    try {
-      const res = await apiClient.get<{ success: boolean; reasons: any[] }>('/api/opportunity-lost-reasons');
-      if (res && Array.isArray(res.reasons) && res.reasons.length > 0) {
-        const mapped: CezconLostReason[] = res.reasons.map((r) => ({
-          id: r.id,
-          reason: r.reason,
-          description: r.description || undefined,
-          active: Boolean(r.is_active),
-        }));
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem('cezcon_lost_reasons', JSON.stringify(mapped));
-          } catch {}
-        }
-        return mapped;
-      }
-    } catch {
-      // Local fallback
-    }
-
-    if (typeof window !== 'undefined') {
-      try {
-        const cached = localStorage.getItem('cezcon_lost_reasons');
-        if (cached) return JSON.parse(cached);
-      } catch {}
-    }
-
-    return [];
+    const res = await apiClient.get<{ success: boolean; reasons: any[] }>('/api/opportunity-lost-reasons');
+    return (res?.reasons || []).map((r) => ({
+      id: r.id,
+      reason: r.reason,
+      description: r.description || undefined,
+      active: Boolean(r.is_active),
+    }));
   },
 
   async createOpportunityLostReason(reason: string, description?: string): Promise<CezconLostReason> {

@@ -39,6 +39,8 @@ import {
 import { Modal } from '@/components/ui/Modal';
 import { CezconProfileItem, CezconUserItem } from '@/types/settings';
 import { CEZCON_PROFILES_DATA } from '@/data/settingsMockData';
+import { userApiService } from '@/services/userApiService';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 function formatProfileDate(dateStr?: string | number) {
   if (!dateStr) return '28-09-2026';
@@ -273,50 +275,59 @@ export function ProfileTab() {
 
   const syncProfiles = (updated: CezconProfileItem[], message?: string) => {
     setProfilesList(updated);
-    try {
-      localStorage.setItem('cezcon_crm_profiles_list', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_profiles_updated'));
-    } catch (err) {
-      console.error(err);
-    }
+    appConfigApiService
+      .setConfig('cezcon_crm_profiles_list', updated, 'profiles')
+      .then(() => {
+        window.dispatchEvent(new Event('crm_profiles_updated'));
+      })
+      .catch((err) => console.error('Failed to persist profiles to D1:', err));
     if (message) {
       setSaveSuccess(message);
       setTimeout(() => setSaveSuccess(null), 3500);
     }
   };
 
-  const loadData = () => {
+  const loadData = async () => {
     try {
-      const savedUsers = localStorage.getItem('cezcon_crm_users_list');
-      let currentUsers: CezconUserItem[] = [];
-      if (savedUsers) {
-        const parsedUsers = JSON.parse(savedUsers);
-        if (Array.isArray(parsedUsers)) {
-          currentUsers = parsedUsers;
-          setUsersList(parsedUsers);
-        }
-      }
+      const [serverRes, savedProfiles] = await Promise.all([
+        userApiService.getUsers({ limit: 100 }).catch(() => ({ users: [] })),
+        appConfigApiService.getConfig<CezconProfileItem[]>('cezcon_crm_profiles_list').catch(() => null),
+      ]);
 
-      const savedProfiles = localStorage.getItem('cezcon_crm_profiles_list');
+      const currentUsers: CezconUserItem[] = (serverRes?.users || []).map((u) => ({
+        id: u.id,
+        name: u.full_name || u.email,
+        email: u.email,
+        username: u.username,
+        role: u.role,
+        profileType:
+          u.role === 'SUPER_ADMIN'
+            ? 'Super Admin'
+            : u.role === 'ADMIN'
+            ? 'Admin'
+            : u.role === 'MANAGER'
+            ? 'Manager'
+            : 'Employee',
+        profileName: u.designation || u.role,
+        designation: u.designation || '',
+        status: u.is_active === 0 || u.is_active === false ? 'Inactive' : 'Active',
+        avatarImage: u.avatar_image || undefined,
+      }));
+      setUsersList(currentUsers);
+
       let existingProfiles: CezconProfileItem[] = [];
-      if (savedProfiles) {
-        const parsed = JSON.parse(savedProfiles);
-        if (Array.isArray(parsed)) {
-          // Exclude any unwanted technician entries
-          existingProfiles = parsed.filter(
-            (p) => !p.name.toLowerCase().includes('technician') && !p.name.toLowerCase().includes('tecnition')
-          );
-        }
+      if (Array.isArray(savedProfiles)) {
+        existingProfiles = savedProfiles.filter(
+          (p) => !p.name.toLowerCase().includes('technician') && !p.name.toLowerCase().includes('tecnition')
+        );
       }
 
       const profileMap = new Map<string, CezconProfileItem>();
 
-      // 1. Add standard Cezcon profiles: Employee, Manager, Worker
       CEZCON_PROFILES_DATA.forEach((p) => {
         profileMap.set(p.name.toLowerCase().trim(), p);
       });
 
-      // 2. Add custom-created profiles from existingProfiles (excluding admin / super admin / technician)
       existingProfiles.forEach((p) => {
         const key = p.name.toLowerCase().trim();
         if (
@@ -343,7 +354,6 @@ export function ProfileTab() {
       );
 
       setProfilesList(mergedProfiles);
-      localStorage.setItem('cezcon_crm_profiles_list', JSON.stringify(mergedProfiles));
     } catch (e) {
       console.error(e);
     }
@@ -353,11 +363,9 @@ export function ProfileTab() {
     loadData();
     window.addEventListener('crm_profiles_updated', loadData);
     window.addEventListener('crm_users_updated', loadData);
-    window.addEventListener('storage', loadData);
     return () => {
       window.removeEventListener('crm_profiles_updated', loadData);
       window.removeEventListener('crm_users_updated', loadData);
-      window.removeEventListener('storage', loadData);
     };
   }, []);
 

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { getLiveProducts } from '@/services/productApiService';
+import { crmCatalogApiService } from '@/services/extendedApiService';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
@@ -97,47 +98,8 @@ function BarcodeGraphic({ value }: { value: string }) {
 export function ProductsTab() {
   const [activeSubTab, setActiveSubTab] = useState<'products' | 'unit' | 'brand' | 'category'>('products');
 
-  // Products State (Live Clean State - No Dummy Data)
-  const [products, setProducts] = useState<ProductSettingItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const isPurged = localStorage.getItem('cezcon_products_clean_purged_v6');
-        if (!isPurged) {
-          localStorage.removeItem('cezcon_products_clean_purged_v5');
-          localStorage.removeItem('cezcon_products_master_v4');
-          localStorage.removeItem('cezcon_products_master_v3');
-          localStorage.removeItem('cezcon_products_master_live');
-          localStorage.setItem('cezcon_products_clean_purged_v6', 'true');
-          return [];
-        }
-        const saved = localStorage.getItem('cezcon_products_master_live');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            return parsed.map((item: any) => {
-              const sellingPrice =
-                typeof item.sellingPrice === 'number'
-                  ? item.sellingPrice
-                  : typeof item.price === 'number'
-                  ? item.price
-                  : 0;
-              const purchaseRate =
-                typeof item.purchaseRate === 'number' &&
-                item.purchaseRate > 0 &&
-                item.purchaseRate !== sellingPrice &&
-                item.purchaseRate !== item.price
-                  ? item.purchaseRate
-                  : undefined;
-              return { ...item, sellingPrice, purchaseRate } as ProductSettingItem;
-            });
-          }
-        }
-      } catch (e) {
-        console.error('Failed to load products master', e);
-      }
-    }
-    return [];
-  });
+  // Products State (Live Clean State - Strictly Database Backed)
+  const [products, setProducts] = useState<ProductSettingItem[]>([]);
 
   // Mode: List View or Full Add/Edit Form View
   const [isFormViewOpen, setIsFormViewOpen] = useState(false);
@@ -160,26 +122,27 @@ export function ProductsTab() {
   const [liveError, setLiveError] = useState<string | null>(null);
   const isFetchingRef = useRef(false);
 
-  // Live e-commerce product retrieval
+  // Live e-commerce + D1 CRM custom product retrieval
   const fetchLiveProducts = useCallback(async (query = searchTerm, cat = filterCategory, br = filterBrand) => {
     if (isFetchingRef.current) return;
     isFetchingRef.current = true;
     setIsLiveLoading(true);
     setLiveError(null);
     try {
-      const res = await getLiveProducts({
-        q: query.trim() || undefined,
-        category: cat !== 'All' && cat !== 'Select' ? cat : undefined,
-        brand: br !== 'All' && br !== 'Select' ? br : undefined,
-        limit: 1000,
-      });
-      if (res.success && Array.isArray(res.products)) {
-        setProducts(res.products);
-        try {
-          localStorage.setItem('cezcon_products_master_live', JSON.stringify(res.products));
-          window.dispatchEvent(new Event('crm_products_updated'));
-        } catch (e) {}
-      }
+      const [res, customProds] = await Promise.all([
+        getLiveProducts({
+          q: query.trim() || undefined,
+          category: cat !== 'All' && cat !== 'Select' ? cat : undefined,
+          brand: br !== 'All' && br !== 'Select' ? br : undefined,
+          limit: 1000,
+        }),
+        crmCatalogApiService.getCustomProducts().catch(() => []),
+      ]);
+      const liveList = res.success && Array.isArray(res.products) ? res.products : [];
+      const mergedMap = new Map<string, ProductSettingItem>();
+      liveList.forEach((p) => mergedMap.set(String(p.id), p));
+      customProds.forEach((p) => mergedMap.set(String(p.id), p));
+      setProducts(Array.from(mergedMap.values()));
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to connect to live e-commerce product service';
       setLiveError(msg);
@@ -273,42 +236,30 @@ export function ProductsTab() {
     status: true,
   });
 
-  // Units, Brands, Categories States
-  const [units, setUnits] = useState<ProductUnitItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_product_units');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return CEZCON_PRODUCT_UNITS_DATA;
-  });
+  // Units, Brands, Categories States (D1-backed with default seeds)
+  const [units, setUnits] = useState<ProductUnitItem[]>(CEZCON_PRODUCT_UNITS_DATA);
   const [isUnitModalOpen, setIsUnitModalOpen] = useState(false);
   const [unitForm, setUnitForm] = useState({ name: '', abbreviation: '', active: true });
 
-  const [brands, setBrands] = useState<ProductBrandItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_product_brands');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return CEZCON_PRODUCT_BRANDS_DATA;
-  });
+  const [brands, setBrands] = useState<ProductBrandItem[]>(CEZCON_PRODUCT_BRANDS_DATA);
   const [isBrandModalOpen, setIsBrandModalOpen] = useState(false);
   const [brandForm, setBrandForm] = useState({ name: '', code: '', active: true });
 
-  const [categories, setCategories] = useState<ProductCategoryItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_product_categories');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return CEZCON_PRODUCT_CATEGORIES_DATA;
-  });
+  const [categories, setCategories] = useState<ProductCategoryItem[]>(CEZCON_PRODUCT_CATEGORIES_DATA);
   const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
   const [categoryForm, setCategoryForm] = useState({ name: '', code: '', active: true });
+
+  useEffect(() => {
+    Promise.all([
+      crmCatalogApiService.getUnits().catch(() => []),
+      crmCatalogApiService.getBrands().catch(() => []),
+      crmCatalogApiService.getCategories().catch(() => []),
+    ]).then(([dbUnits, dbBrands, dbCats]) => {
+      if (dbUnits.length > 0) setUnits(dbUnits);
+      if (dbBrands.length > 0) setBrands(dbBrands);
+      if (dbCats.length > 0) setCategories(dbCats);
+    });
+  }, []);
 
   // Dynamically include any live categories/brands returned from e-commerce catalog
   const displayCategories = React.useMemo(() => {
@@ -355,71 +306,34 @@ export function ProductsTab() {
   // Live Cross-Tab & Context Sync Listener
   useEffect(() => {
     const handleLiveSync = () => {
-      if (isFormViewOpen) return;
-      try {
-        const saved = localStorage.getItem('cezcon_products_master_live');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) {
-            setProducts(
-              parsed.map((item: any) => {
-                const sellingPrice =
-                  typeof item.sellingPrice === 'number'
-                    ? item.sellingPrice
-                    : typeof item.price === 'number'
-                    ? item.price
-                    : 0;
-                const purchaseRate =
-                  typeof item.purchaseRate === 'number' &&
-                  item.purchaseRate > 0 &&
-                  item.purchaseRate !== sellingPrice &&
-                  item.purchaseRate !== item.price
-                    ? item.purchaseRate
-                    : undefined;
-                return { ...item, sellingPrice, purchaseRate } as ProductSettingItem;
-              })
-            );
-          }
-        }
-      } catch (e) {}
+      if (!isFormViewOpen) {
+        fetchLiveProducts(searchTerm, filterCategory, filterBrand);
+      }
     };
 
     window.addEventListener('crm_products_updated', handleLiveSync);
     return () => window.removeEventListener('crm_products_updated', handleLiveSync);
-  }, [isFormViewOpen]);
+  }, [isFormViewOpen, fetchLiveProducts, searchTerm, filterCategory, filterBrand]);
 
-  // LocalStorage Persist & Live Broadcast
+  // D1 Persist & Live Broadcast
   const saveProducts = (updated: ProductSettingItem[]) => {
     setProducts(updated);
-    try {
-      localStorage.setItem('cezcon_products_master_live', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_products_updated'));
-      window.dispatchEvent(new Event('crm_data_updated'));
-    } catch (e) {}
+    window.dispatchEvent(new Event('crm_data_updated'));
   };
 
   const saveUnits = (updated: ProductUnitItem[]) => {
     setUnits(updated);
-    try {
-      localStorage.setItem('cezcon_product_units', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_product_units_updated'));
-    } catch (e) {}
+    window.dispatchEvent(new Event('crm_product_units_updated'));
   };
 
   const saveBrands = (updated: ProductBrandItem[]) => {
     setBrands(updated);
-    try {
-      localStorage.setItem('cezcon_product_brands', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_product_brands_updated'));
-    } catch (e) {}
+    window.dispatchEvent(new Event('crm_product_brands_updated'));
   };
 
   const saveCategories = (updated: ProductCategoryItem[]) => {
     setCategories(updated);
-    try {
-      localStorage.setItem('cezcon_product_categories', JSON.stringify(updated));
-      window.dispatchEvent(new Event('crm_product_categories_updated'));
-    } catch (e) {}
+    window.dispatchEvent(new Event('crm_product_categories_updated'));
   };
 
   // ----------------------------------------------------
@@ -515,6 +429,10 @@ export function ProductsTab() {
           : p
       );
       saveProducts(updated);
+      const editedItem = updated.find((p) => p.id === editingProductId);
+      if (editedItem) {
+        crmCatalogApiService.saveProduct(editedItem).catch((e) => console.error('Failed to save product to D1:', e));
+      }
       showToast(`Product "${formData.name.trim()}" updated successfully.`);
     } else {
       const newItem: ProductSettingItem = {
@@ -537,6 +455,7 @@ export function ProductsTab() {
         status: formData.status,
       };
       saveProducts([newItem, ...products]);
+      crmCatalogApiService.saveProduct(newItem).catch((e) => console.error('Failed to create product in D1:', e));
       showToast(`Product "${newItem.name}" added successfully.`);
     }
 
@@ -550,6 +469,9 @@ export function ProductsTab() {
     saveProducts(updated);
     setOpenDropdownId(null);
     const target = updated.find((p) => p.id === id);
+    if (target) {
+      crmCatalogApiService.saveProduct(target).catch((e) => console.error('Failed to update product in D1:', e));
+    }
     showToast(`Product "${target?.name}" set to ${target?.status ? 'Active' : 'Inactive'}.`);
   };
 
@@ -557,6 +479,7 @@ export function ProductsTab() {
     if (!productToDelete) return;
     const updated = products.filter((p) => p.id !== productToDelete.id);
     saveProducts(updated);
+    crmCatalogApiService.deleteProduct(productToDelete.id).catch((e) => console.error('Failed to delete product in D1:', e));
     showToast(`Product "${productToDelete.name}" deleted.`);
     setIsDeleteModalOpen(false);
     setProductToDelete(null);
@@ -2016,7 +1939,9 @@ export function ProductsTab() {
           onSubmit={(e) => {
             e.preventDefault();
             if (!unitForm.name.trim() || !unitForm.abbreviation.trim()) return;
-            saveUnits([...units, { id: Date.now(), name: unitForm.name.trim(), abbreviation: unitForm.abbreviation.trim(), active: true }]);
+            const newUnit = { id: Date.now(), name: unitForm.name.trim(), abbreviation: unitForm.abbreviation.trim(), active: true };
+            saveUnits([...units, newUnit]);
+            crmCatalogApiService.saveUnit(newUnit).catch((e) => console.error('Failed to save unit to D1:', e));
             setIsUnitModalOpen(false);
             showToast(`Unit "${unitForm.name}" created.`);
           }}
@@ -2061,7 +1986,9 @@ export function ProductsTab() {
           onSubmit={(e) => {
             e.preventDefault();
             if (!brandForm.name.trim()) return;
-            saveBrands([...brands, { id: Date.now(), name: brandForm.name.trim(), code: brandForm.code.trim(), active: true }]);
+            const newBrand = { id: Date.now(), name: brandForm.name.trim(), code: brandForm.code.trim(), active: true };
+            saveBrands([...brands, newBrand]);
+            crmCatalogApiService.saveBrand(newBrand).catch((e) => console.error('Failed to save brand to D1:', e));
             setIsBrandModalOpen(false);
             showToast(`Brand "${brandForm.name}" created.`);
           }}
@@ -2105,7 +2032,9 @@ export function ProductsTab() {
           onSubmit={(e) => {
             e.preventDefault();
             if (!categoryForm.name.trim()) return;
-            saveCategories([...categories, { id: Date.now(), name: categoryForm.name.trim(), code: categoryForm.code.trim(), active: true }]);
+            const newCat = { id: Date.now(), name: categoryForm.name.trim(), code: categoryForm.code.trim(), active: true };
+            saveCategories([...categories, newCat]);
+            crmCatalogApiService.saveCategory(newCat).catch((e) => console.error('Failed to save category to D1:', e));
             setIsCategoryModalOpen(false);
             showToast(`Category "${categoryForm.name}" created.`);
           }}

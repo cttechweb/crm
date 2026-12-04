@@ -48,6 +48,7 @@ import { Button } from '@/components/ui/Button';
 import { formatDate, cn } from '@/lib/utils';
 import { TaskType, TaskPriority, TaskStatus, CrmTask } from '@/types/enterprise-crm';
 import { canAccessTask } from '@/services/crmDataScopeService';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 type TaskTab = 'all' | 'today' | 'pending' | 'progress' | 'overdue' | 'upcoming' | 'completed' | 'meeting';
 
@@ -220,16 +221,14 @@ function TasksContent() {
   const [selectedInvoiceId, setSelectedInvoiceId] = useState('');
   const [invoiceTemplate, setInvoiceTemplate] = useState('');
 
-  // Task Templates State & Management (+ New Template functionality)
-  const [customTemplates, setCustomTemplates] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_task_templates');
-        if (saved) return JSON.parse(saved);
-      } catch (e) { }
-    }
-    return [];
-  });
+  // Task Templates State & Management (+ New Template functionality - D1 backed)
+  const [customTemplates, setCustomTemplates] = useState<string[]>([]);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<string[]>('cezcon_task_templates').then((saved) => {
+      if (Array.isArray(saved)) setCustomTemplates(saved);
+    });
+  }, []);
 
   const baseTemplates = useMemo(() => [
     'Follow-up Template',
@@ -282,9 +281,9 @@ function TasksContent() {
     if (!customTemplates.includes(trimmed) && !baseTemplates.includes(trimmed)) {
       const updated = [...customTemplates, trimmed];
       setCustomTemplates(updated);
-      try {
-        localStorage.setItem('cezcon_task_templates', JSON.stringify(updated));
-      } catch (err) { }
+      appConfigApiService
+        .setConfig('cezcon_task_templates', updated, 'task_templates')
+        .catch((err) => console.error('Failed to persist task templates to D1:', err));
     }
 
     if (targetTemplateField === 'generic') setGenericTemplate(trimmed);
@@ -1079,13 +1078,7 @@ function TasksContent() {
 
   // Retain all real tasks and enforce role-based data scoping (Employees only see their assigned/created tasks)
   const cleanTasks = useMemo(() => {
-    let allCrmUsers: any[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const raw = localStorage.getItem('cezcon_crm_users_list');
-        if (raw) allCrmUsers = JSON.parse(raw);
-      } catch (e) { }
-    }
+    const allCrmUsers: any[] = users || [];
     const userToUse = currentUser || (typeof window !== 'undefined' ? authMockService.getCurrentUser() : null);
 
     return tasks.filter((t) => {
@@ -1100,7 +1093,7 @@ function TasksContent() {
       }
       return true;
     });
-  }, [tasks, currentUser]);
+  }, [tasks, currentUser, users]);
 
   // Tab counts based on real tasks
   const counts = useMemo(() => {

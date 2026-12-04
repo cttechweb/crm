@@ -4,17 +4,18 @@ import React, { useState, useEffect } from 'react';
 import { CreditCard, Plus, Settings, ChevronDown, Edit, Trash2, Check, CheckCircle2, X } from 'lucide-react';
 import { CostJobTypeItem } from '@/types/settings';
 import { COST_JOB_TYPES } from '@/data/settingsMockData';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 export function CostJobTab() {
-  const [jobList, setJobList] = useState<CostJobTypeItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_cost_job_types_v2');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return COST_JOB_TYPES;
-  });
+  const [jobList, setJobList] = useState<CostJobTypeItem[]>(COST_JOB_TYPES);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<CostJobTypeItem[]>('cezcon_cost_job_types_v2').then((saved) => {
+      if (Array.isArray(saved) && saved.length > 0) {
+        setJobList(saved);
+      }
+    });
+  }, []);
 
   const [search, setSearch] = useState('');
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -33,9 +34,9 @@ export function CostJobTab() {
 
   const saveJobs = (updated: CostJobTypeItem[]) => {
     setJobList(updated);
-    try {
-      localStorage.setItem('cezcon_cost_job_types_v2', JSON.stringify(updated));
-    } catch (e) {}
+    appConfigApiService.setConfig('cezcon_cost_job_types_v2', updated, 'cost_job_types').catch((e) =>
+      console.error('Failed to persist cost/job types to D1:', e)
+    );
   };
 
   const filteredJobs = jobList.filter((j) =>

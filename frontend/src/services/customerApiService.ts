@@ -228,6 +228,9 @@ export function mapCrmCustomerToBackendPayload(
   if (cust.comments !== undefined) payload.comments = cust.comments;
   if (cust.trn !== undefined) payload.trn = cust.trn;
   if (cust.parentCustomer !== undefined) payload.parent_customer_name = cust.parentCustomer;
+  if ((cust as any).ownerId !== undefined && (cust as any).ownerId !== null) {
+    payload.owner_id = (cust as any).ownerId;
+  }
   if (cust.owner !== undefined) payload.owner_name = cust.owner;
   if (cust.ownerAvatar !== undefined) payload.owner_avatar = cust.ownerAvatar;
   if (cust.contractStatus !== undefined) payload.contract_status = cust.contractStatus;

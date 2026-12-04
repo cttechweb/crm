@@ -6,6 +6,7 @@ import { Users, Search, Plus, MapPin, Phone, Mail, Award, CheckCircle2, AlertCir
 import { ManagerShell } from '@/components/layout/ManagerShell';
 
 import { authMockService } from '@/services/authMockService';
+import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 
 const ALL_EMPLOYEES = [
   { id: 'emp_1', managerId: 'mgr_1', name: 'Employee 1', role: 'Sales Representative', email: 'employee1@company.com', phone: '+971 50 111 0001', zone: 'Dubai HQ', specialization: 'Enterprise Accounts', capacity: 85, assignedTasks: 4, completedMonth: 38, status: 'Active', avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120' },
@@ -21,83 +22,59 @@ const ALL_EMPLOYEES = [
 ];
 
 export default function ManagerTeamPage() {
+  const { users: d1Users } = useEnterpriseCrm();
   const searchParams = useSearchParams();
   const tabParam = searchParams.get('tab') || 'members';
   const [search, setSearch] = useState('');
-  const [usersVersion, setUsersVersion] = useState(0);
 
   const currentUser = authMockService.getCurrentUser();
   const currentManagerId = currentUser?.id || 'mgr_1';
 
-  React.useEffect(() => {
-    const handleUpdate = () => setUsersVersion((v) => v + 1);
-    window.addEventListener('crm_users_updated', handleUpdate);
-    window.addEventListener('crm_team_updated', handleUpdate);
-    window.addEventListener('crm_admins_updated', handleUpdate);
-    window.addEventListener('storage', handleUpdate);
-    return () => {
-      window.removeEventListener('crm_users_updated', handleUpdate);
-      window.removeEventListener('crm_team_updated', handleUpdate);
-      window.removeEventListener('crm_admins_updated', handleUpdate);
-      window.removeEventListener('storage', handleUpdate);
-    };
-  }, []);
-
   const teamMembers = React.useMemo(() => {
-    let dynamicList: any[] = [];
     const curMgrId = String(currentManagerId || '').toLowerCase();
     const curMgrEmail = String(currentUser?.email || '').toLowerCase();
     const curMgrName = String(currentUser?.name || '').toLowerCase();
     const mgrType = (currentUser?.managerType || currentUser?.profileType || currentUser?.department || '').toLowerCase();
 
-    try {
-      const stored = localStorage.getItem('cezcon_crm_users_list');
-      const deletedRaw = localStorage.getItem('cezcon_crm_deleted_user_ids');
-      const deletedSet = new Set<string>(deletedRaw ? JSON.parse(deletedRaw) : []);
+    const parsed: any[] = d1Users || [];
+    let dynamicList: any[] = [];
+    if (parsed.length > 0) {
+      dynamicList = parsed.filter(
+        (u: any) => {
+          if (!u) return false;
+          if (u.status === 'Inactive' || u.status === 'inactive' || u.is_active === 0 || u.isActive === false) return false;
 
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          dynamicList = parsed.filter(
-            (u: any) => {
-              if (!u) return false;
-              const uid = String(u.id || '').toLowerCase();
-              const uemail = String(u.email || '').toLowerCase();
-              const uuser = String(u.username || '').toLowerCase();
-              if (deletedSet.has(uid) || deletedSet.has(uemail) || deletedSet.has(uuser)) return false;
-              if (u.status === 'Inactive' || u.status === 'inactive' || u.is_active === 0 || u.isActive === false) return false;
+          const uMgrId = String(u.managerId || u.reportingManagerId || '').toLowerCase();
+          const isEmployeeOrWorker =
+            u.profileType === 'Employee' ||
+            u.role === 'Employee' ||
+            u.isWorker ||
+            (!u.isAdmin && !u.profileType?.toLowerCase().includes('manager') && !u.profileType?.toLowerCase().includes('admin'));
 
-              const uMgrId = String(u.managerId || u.reportingManagerId || '').toLowerCase();
-              const isEmployeeOrWorker =
-                u.profileType === 'Employee' ||
-                u.role === 'Employee' ||
-                u.isWorker ||
-                (!u.isAdmin && !u.profileType?.toLowerCase().includes('manager') && !u.profileType?.toLowerCase().includes('admin'));
+          const matchesId =
+            uMgrId.length > 0 &&
+            (uMgrId === curMgrId ||
+              `usr_${uMgrId}` === curMgrId ||
+              uMgrId === curMgrId.replace('usr_', '') ||
+              uMgrId === curMgrEmail ||
+              uMgrId === curMgrName ||
+              (curMgrEmail.includes('afsal') && (uMgrId.includes('afsal') || uMgrId === 'mgr_3' || uMgrId === '3')) ||
+              (curMgrEmail.includes('shibil') && (uMgrId.includes('shibil') || uMgrId === 'mgr_1' || uMgrId === '1')) ||
+              (curMgrEmail.startsWith('manager') && uMgrId === curMgrId.replace('mgr_', '')));
 
-              const matchesId =
-                uMgrId.length > 0 &&
-                (uMgrId === curMgrId ||
-                  `usr_${uMgrId}` === curMgrId ||
-                  uMgrId === curMgrId.replace('usr_', '') ||
-                  uMgrId === curMgrEmail ||
-                  uMgrId === curMgrName ||
-                  (curMgrEmail.includes('afsal') && (uMgrId.includes('afsal') || uMgrId === 'mgr_3' || uMgrId === '3')) ||
-                  (curMgrEmail.includes('shibil') && (uMgrId.includes('shibil') || uMgrId === 'mgr_1' || uMgrId === '1')) ||
-                  (curMgrEmail.startsWith('manager') && uMgrId === curMgrId.replace('mgr_', '')));
+          const matchesDept =
+            !uMgrId &&
+            ((mgrType.includes('marketing') && ((u.employeeType && u.employeeType.toLowerCase().includes('market')) || (u.department && u.department.toLowerCase().includes('market')))) ||
+            (mgrType.includes('sales') && ((u.employeeType && u.employeeType.toLowerCase().includes('sales')) || (u.department && u.department.toLowerCase().includes('sales')))) ||
+            (mgrType.includes('purchase') && ((u.employeeType && u.employeeType.toLowerCase().includes('purchase')) || (u.department && u.department.toLowerCase().includes('purchase')))) ||
+            (mgrType.includes('operation') && ((u.employeeType && u.employeeType.toLowerCase().includes('operation')) || (u.department && u.department.toLowerCase().includes('operation')))));
 
-              const matchesDept =
-                !uMgrId &&
-                ((mgrType.includes('marketing') && ((u.employeeType && u.employeeType.toLowerCase().includes('market')) || (u.department && u.department.toLowerCase().includes('market')))) ||
-                (mgrType.includes('sales') && ((u.employeeType && u.employeeType.toLowerCase().includes('sales')) || (u.department && u.department.toLowerCase().includes('sales')))) ||
-                (mgrType.includes('purchase') && ((u.employeeType && u.employeeType.toLowerCase().includes('purchase')) || (u.department && u.department.toLowerCase().includes('purchase')))) ||
-                (mgrType.includes('operation') && ((u.employeeType && u.employeeType.toLowerCase().includes('operation')) || (u.department && u.department.toLowerCase().includes('operation')))));
-
-              return isEmployeeOrWorker && (matchesId || matchesDept);
-            }
-          ).map((u: any) => ({
-            id: String(u.id).startsWith('usr_') ? u.id : `usr_${u.id}`,
-            name: u.name,
-            role: u.designation || u.employeeType || u.profileType || 'Team Specialist',
+          return isEmployeeOrWorker && (matchesId || matchesDept);
+        }
+      ).map((u: any) => ({
+        id: String(u.id).startsWith('usr_') ? u.id : `usr_${u.id}`,
+        name: u.name,
+        role: u.designation || u.employeeType || u.profileType || 'Team Specialist',
             email: u.email || `${u.username}@company.com`,
             phone: u.phone || '+971 50 123 4567',
             zone: 'Regional Desk',
@@ -108,14 +85,10 @@ export default function ManagerTeamPage() {
             status: 'Active',
             avatar: u.avatarImage || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120',
           }));
-        }
-      }
-    } catch (e) {
-      console.error(e);
     }
 
     return dynamicList;
-  }, [currentManagerId, currentUser, usersVersion]);
+  }, [currentManagerId, currentUser, d1Users]);
 
   const filtered = teamMembers.filter((m) =>
     m.name.toLowerCase().includes(search.toLowerCase()) ||

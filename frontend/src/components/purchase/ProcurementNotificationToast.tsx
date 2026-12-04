@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { X, FileText, CheckCircle2, AlertTriangle, ArrowRight, ShieldCheck } from 'lucide-react';
 import { authMockService } from '@/services/authMockService';
+import { purchaseOrderApiService } from '@/services/procurementApiService';
 
 export interface ProcurementNotificationPayload {
   id: string;
@@ -19,18 +20,19 @@ export interface ProcurementNotificationPayload {
   timestamp: string;
 }
 
-const STORAGE_EVENT_KEY = 'cooltech_procurement_cross_tab_event';
-const SEEN_PO_SESSION_KEY = 'cooltech_seen_procurement_popups';
+const seenProcurementPopupIds = new Set<string>();
 
 export function dispatchProcurementPopup(payload: ProcurementNotificationPayload) {
   if (typeof window === 'undefined') return;
   try {
-    // 1. Dispatch custom event for current window
     window.dispatchEvent(
       new CustomEvent('cooltech_procurement_notification', { detail: payload })
     );
-    // 2. Dispatch cross-tab storage event for other open tabs
-    localStorage.setItem(STORAGE_EVENT_KEY, JSON.stringify({ ...payload, _t: Date.now() }));
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('cooltech_procurement_notifications');
+      ch.postMessage(payload);
+      ch.close();
+    }
   } catch (err) {
     console.warn('Failed to dispatch procurement popup:', err);
   }
@@ -127,18 +129,15 @@ export function ProcurementNotificationToast() {
       if (e?.detail) handleIncomingPayload(e.detail);
     };
 
-    // 2. Listen for cross-tab storage events
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_EVENT_KEY && e.newValue) {
-        try {
-          const parsed = JSON.parse(e.newValue);
-          if (parsed?.poNumber) handleIncomingPayload(parsed);
-        } catch {}
-      }
-    };
+    // 2. Listen for cross-tab BroadcastChannel events
+    const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('cooltech_procurement_notifications') : null;
+    if (bc) {
+      bc.onmessage = (event) => {
+        if (event?.data?.poNumber) handleIncomingPayload(event.data);
+      };
+    }
 
     window.addEventListener('cooltech_procurement_notification', handleCustom);
-    window.addEventListener('storage', handleStorage);
 
     // 3. Proactive check on mount: If Hamdan/Executive is viewing and has unapproved POs, alert once
     try {
@@ -157,10 +156,10 @@ export function ProcurementNotificationToast() {
         userName === 'ceo';
 
       if (isHamdanOrExecutive) {
-        const raw = localStorage.getItem('crm_purchase_orders');
-        if (raw) {
-          const list = JSON.parse(raw);
-          if (Array.isArray(list)) {
+        purchaseOrderApiService
+          .getPurchaseOrders({ limit: 50 })
+          .then((res) => {
+            const list = res?.orders || [];
             const pendingPo = list.find(
               (p: any) =>
                 p.approval === 'Pending' ||
@@ -170,11 +169,9 @@ export function ProcurementNotificationToast() {
                 !p.approval
             );
             if (pendingPo) {
-              const seenRaw = sessionStorage.getItem(SEEN_PO_SESSION_KEY) || '[]';
-              const seenList: string[] = JSON.parse(seenRaw);
-              if (!seenList.includes(pendingPo.id || pendingPo.poNumber)) {
-                seenList.push(pendingPo.id || pendingPo.poNumber);
-                sessionStorage.setItem(SEEN_PO_SESSION_KEY, JSON.stringify(seenList));
+              const key = pendingPo.id || pendingPo.poNumber;
+              if (!seenProcurementPopupIds.has(key)) {
+                seenProcurementPopupIds.add(key);
                 handleIncomingPayload({
                   id: `po_pending_${pendingPo.id || Date.now()}`,
                   type: 'po_awaiting_approval',
@@ -187,14 +184,14 @@ export function ProcurementNotificationToast() {
                 });
               }
             }
-          }
-        }
+          })
+          .catch(() => {});
       }
     } catch {}
 
     return () => {
       window.removeEventListener('cooltech_procurement_notification', handleCustom);
-      window.removeEventListener('storage', handleStorage);
+      if (bc) bc.close();
       if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
     };
   }, []);

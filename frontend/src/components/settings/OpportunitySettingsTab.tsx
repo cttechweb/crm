@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Menu, Plus, Settings, ChevronDown, Edit, Trash2, CheckCircle2, X } from 'lucide-react';
+import { appConfigApiService } from '@/services/extendedApiService';
 
 export interface BusinessOpportunityItem {
   id: number | string;
@@ -27,15 +28,15 @@ const DEFAULT_BUSINESS_OPPORTUNITIES: BusinessOpportunityItem[] = [
 ];
 
 export function OpportunitySettingsTab() {
-  const [opportunityList, setOpportunityList] = useState<BusinessOpportunityItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cezcon_business_opportunities_v2');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return DEFAULT_BUSINESS_OPPORTUNITIES;
-  });
+  const [opportunityList, setOpportunityList] = useState<BusinessOpportunityItem[]>(DEFAULT_BUSINESS_OPPORTUNITIES);
+
+  useEffect(() => {
+    appConfigApiService.getConfig<BusinessOpportunityItem[]>('cezcon_business_opportunities_v2').then((saved) => {
+      if (Array.isArray(saved) && saved.length > 0) {
+        setOpportunityList(saved);
+      }
+    });
+  }, []);
 
   const [search, setSearch] = useState('');
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -53,9 +54,9 @@ export function OpportunitySettingsTab() {
 
   const saveOpportunities = (updated: BusinessOpportunityItem[]) => {
     setOpportunityList(updated);
-    try {
-      localStorage.setItem('cezcon_business_opportunities_v2', JSON.stringify(updated));
-    } catch (e) {}
+    appConfigApiService.setConfig('cezcon_business_opportunities_v2', updated, 'business_opportunities').catch((e) =>
+      console.error('Failed to persist business opportunities to D1:', e)
+    );
   };
 
   const filteredItems = opportunityList.filter((item) =>

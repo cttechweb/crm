@@ -50,42 +50,6 @@ export default function ConvertLeadPage({ params }: PageProps) {
       return matchedUser.avatar;
     }
 
-    if (typeof window !== 'undefined') {
-      try {
-        const storedUsersRaw = localStorage.getItem('cezcon_crm_users_list');
-        if (storedUsersRaw) {
-          const parsed = JSON.parse(storedUsersRaw);
-          if (Array.isArray(parsed)) {
-            const found = parsed.find(
-              (u: any) =>
-                (u.name && u.name.trim().toLowerCase() === clean) ||
-                (u.username && u.username.trim().toLowerCase() === clean) ||
-                (u.email && u.email.trim().toLowerCase() === clean)
-            );
-            if (found && (found.avatarImage || found.avatarUrl || found.avatar)) {
-              return found.avatarImage || found.avatarUrl || found.avatar;
-            }
-          }
-        }
-
-        const storedAdminsRaw = localStorage.getItem('crm_admin_accounts_list');
-        if (storedAdminsRaw) {
-          const parsedAdmins = JSON.parse(storedAdminsRaw);
-          if (Array.isArray(parsedAdmins)) {
-            const foundAdmin = parsedAdmins.find(
-              (a: any) =>
-                (a.name && a.name.trim().toLowerCase() === clean) ||
-                (a.email && a.email.trim().toLowerCase() === clean)
-            );
-            if (foundAdmin && (foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage)) {
-              return foundAdmin.avatar || foundAdmin.avatarUrl || foundAdmin.avatarImage;
-            }
-          }
-        }
-      } catch (e) {
-        console.error('getEmployeePhoto error:', e);
-      }
-    }
     return null;
   };
 

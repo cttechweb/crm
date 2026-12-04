@@ -765,37 +765,8 @@ export const supplierApiService = {
     );
   },
 
-  async migrateLocalSuppliersToDatabase(force = false): Promise<{ migrated: boolean; count: number }> {
-    if (typeof window === 'undefined') return { migrated: false, count: 0 };
-    try {
-      const raw = localStorage.getItem('crm_suppliers_list');
-      if (!raw) return { migrated: false, count: 0 };
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0) return { migrated: false, count: 0 };
-
-      const lastSyncedCount = Number(localStorage.getItem('crm_suppliers_synced_count') || '0');
-      if (!force && lastSyncedCount === parsed.length && localStorage.getItem('crm_suppliers_migrated') === 'true') {
-        return { migrated: false, count: 0 };
-      }
-
-      // Ensure each item has supplierName and phone mapped
-      const normalized = parsed.map((s: any) => ({
-        ...s,
-        supplierName: s.supplierName || s.name || 'Unnamed Supplier',
-        name: s.name || s.supplierName,
-        phone: s.phone || s.contact || '',
-      }));
-
-      const res = await this.syncBatchSuppliers(normalized);
-      if (res.success) {
-        localStorage.setItem('crm_suppliers_migrated', 'true');
-        localStorage.setItem('crm_suppliers_synced_count', String(parsed.length));
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0 };
-    } catch {
-      return { migrated: false, count: 0 };
-    }
+  async migrateLocalSuppliersToDatabase(_force = false): Promise<{ migrated: boolean; count: number }> {
+    return { migrated: false, count: 0 };
   },
 };
 
@@ -844,30 +815,7 @@ export const storeApiService = {
   },
 
   async migrateLocalStoresToDatabase(): Promise<{ migrated: boolean; count: number }> {
-    if (typeof window === 'undefined') return { migrated: false, count: 0 };
-    try {
-      if (localStorage.getItem('crm_stores_migrated') === 'true') {
-        return { migrated: false, count: 0 };
-      }
-      const raw = localStorage.getItem('crm_stores_list');
-      if (!raw) {
-        localStorage.setItem('crm_stores_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        localStorage.setItem('crm_stores_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const res = await this.syncBatchStores(parsed);
-      if (res.success) {
-        localStorage.setItem('crm_stores_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0 };
-    } catch {
-      return { migrated: false, count: 0 };
-    }
+    return { migrated: false, count: 0 };
   },
 };
 
@@ -940,30 +888,7 @@ export const crmInventoryApiService = {
   },
 
   async migrateLocalInventoryToDatabase(): Promise<{ migrated: boolean; count: number }> {
-    if (typeof window === 'undefined') return { migrated: false, count: 0 };
-    try {
-      if (localStorage.getItem('crm_inventory_migrated') === 'true') {
-        return { migrated: false, count: 0 };
-      }
-      const raw = localStorage.getItem('cezcon_products_master_live') || localStorage.getItem('crm_stocks_data');
-      if (!raw) {
-        localStorage.setItem('crm_inventory_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        localStorage.setItem('crm_inventory_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const res = await this.syncBatchInventory(parsed);
-      if (res.success) {
-        localStorage.setItem('crm_inventory_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0 };
-    } catch {
-      return { migrated: false, count: 0 };
-    }
+    return { migrated: false, count: 0 };
   },
 };
 
@@ -1145,30 +1070,7 @@ export const purchaseOrderApiService = {
   },
 
   async migrateLocalPurchaseOrdersToDatabase(): Promise<{ migrated: boolean; count: number }> {
-    if (typeof window === 'undefined') return { migrated: false, count: 0 };
-    try {
-      if (localStorage.getItem('crm_purchase_orders_migrated') === 'true') {
-        return { migrated: false, count: 0 };
-      }
-      const raw = localStorage.getItem('crm_purchase_orders');
-      if (!raw) {
-        localStorage.setItem('crm_purchase_orders_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        localStorage.setItem('crm_purchase_orders_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const res = await this.syncBatchPurchaseOrders(parsed);
-      if (res.success) {
-        localStorage.setItem('crm_purchase_orders_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0 };
-    } catch {
-      return { migrated: false, count: 0 };
-    }
+    return { migrated: false, count: 0 };
   },
 };
 
@@ -1232,30 +1134,7 @@ export const stockInApiService = {
   },
 
   async migrateLocalStockInToDatabase(): Promise<{ migrated: boolean; count: number }> {
-    if (typeof window === 'undefined') return { migrated: false, count: 0 };
-    try {
-      if (localStorage.getItem('crm_stock_in_migrated') === 'true') {
-        return { migrated: false, count: 0 };
-      }
-      const raw = localStorage.getItem('crm_stock_in_list');
-      if (!raw) {
-        localStorage.setItem('crm_stock_in_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        localStorage.setItem('crm_stock_in_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const res = await this.syncBatchStockInRecords(parsed);
-      if (res.success) {
-        localStorage.setItem('crm_stock_in_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0 };
-    } catch {
-      return { migrated: false, count: 0 };
-    }
+    return { migrated: false, count: 0 };
   },
 };
 
@@ -1308,30 +1187,7 @@ export const stockTransferApiService = {
   },
 
   async migrateLocalStockTransfersToDatabase(): Promise<{ migrated: boolean; count: number }> {
-    if (typeof window === 'undefined') return { migrated: false, count: 0 };
-    try {
-      if (localStorage.getItem('crm_stock_transfers_migrated') === 'true') {
-        return { migrated: false, count: 0 };
-      }
-      const raw = localStorage.getItem('crm_stock_transfers');
-      if (!raw) {
-        localStorage.setItem('crm_stock_transfers_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed) || parsed.length === 0) {
-        localStorage.setItem('crm_stock_transfers_migrated', 'true');
-        return { migrated: false, count: 0 };
-      }
-      const res = await this.syncBatchStockTransfers(parsed);
-      if (res.success) {
-        localStorage.setItem('crm_stock_transfers_migrated', 'true');
-        return { migrated: true, count: res.inserted || 0 };
-      }
-      return { migrated: false, count: 0 };
-    } catch {
-      return { migrated: false, count: 0 };
-    }
+    return { migrated: false, count: 0 };
   },
 };
 

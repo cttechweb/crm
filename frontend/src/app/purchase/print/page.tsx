@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
+import { purchaseOrderApiService, supplierInvoiceApiService } from '@/services/procurementApiService';
 import {
   Printer,
   Download,
@@ -156,7 +157,7 @@ function PurchasePrintContent() {
 
   const isInvoice = isInvoiceType || Boolean(po?.isInvoice);
 
-  const loadPoData = () => {
+  const loadPoData = async () => {
     if (typeof window !== 'undefined') {
       try {
         const activeStored = localStorage.getItem('crm_active_print_po');
@@ -174,83 +175,60 @@ function PurchasePrintContent() {
           }
         }
 
-        // Check purchase invoices list if invoice requested
+        // Check D1 purchase invoices list if invoice requested
         if (isInvoiceType || (poId && poId.toLowerCase().includes('inv'))) {
-          const invStored = localStorage.getItem('crm_purchase_invoices_list');
-          if (invStored) {
-            const invList = JSON.parse(invStored);
-            if (Array.isArray(invList) && invList.length > 0) {
-              const foundInv = invList.find(
-                (inv: any) =>
-                  String(inv.id) === String(poId) ||
-                  String(inv.invoiceNumber || '').toLowerCase() === String(poId).toLowerCase()
-              );
-              if (foundInv) {
-                const isMueller = (foundInv.supplier || '').toLowerCase().includes('mueller');
-                let invoiceItems = Array.isArray(foundInv.items) && foundInv.items.length > 0 ? foundInv.items : [];
-                if (invoiceItems.length === 0) {
-                  invoiceItems = [
-                    {
-                      id: 'item_1',
-                      description: isMueller ? 'Mitsubishi 5.0 Ton Heavy Package AC' : 'Carrier 4.0 Ton Ducted Split AC',
-                      code: isMueller ? 'MITS-50-PKG' : 'CARR-40-DUCT',
-                      unit: 'Pcs',
-                      brand: isMueller ? 'COOLTECH' : 'Carrier',
-                      qty: 3,
-                      amount: 6500,
-                      total: 19500,
-                    },
-                  ];
-                }
-                setPo({
-                  id: foundInv.id,
-                  poNumber: foundInv.poNumber || 'CTPO#2516',
-                  invoiceNumber: foundInv.invoiceNumber || foundInv.id,
-                  pisn: foundInv.pisn || 'PIR62',
-                  supplier: foundInv.supplier || 'MUELLER MIDDLE EAST FZE',
-                  date: foundInv.date || '08-10-2026',
-                  createdAtFormatted: foundInv.createdAtFormatted || `${foundInv.date || '08-10-2026'}, 02:45 PM`,
-                  amount: Number(foundInv.amount || (Number(foundInv.totalAmount || 20475) / 1.05)),
-                  vat: Number(foundInv.vat || (Number(foundInv.totalAmount || 20475) * 0.05 / 1.05)),
-                  totalAmount: Number(foundInv.totalAmount || 20475),
-                  items: invoiceItems,
-                  approval: 'Approved',
-                  approvedByName: foundInv.approvedByName || 'FINANCE CONTROLLER',
-                  approvedByDesignation: 'Finance Controller (FC)',
-                  approvedAt: foundInv.approvedAt || new Date().toISOString(),
-                  preparedBy: foundInv.owner || 'MURSHID',
-                  preparedByDesignation: 'Purchase Manager',
-                  preparedByMobile: '+971 50 123 4567',
-                  preparedByEmail: 'murshid@gmail.com',
-                  isInvoice: true,
-                });
-                return;
-              }
-            }
+          const invRes = await supplierInvoiceApiService.getInvoices({ limit: 100 }).catch(() => null);
+          const invList = invRes?.invoices || [];
+          const foundInv: any = invList.find(
+            (inv: any) =>
+              String(inv.id) === String(poId) ||
+              String(inv.invoiceNumber || '').toLowerCase() === String(poId).toLowerCase()
+          );
+          if (foundInv) {
+            const invoiceItems = Array.isArray(foundInv.items) && foundInv.items.length > 0 ? foundInv.items : [];
+            setPo({
+              id: foundInv.id,
+              poNumber: foundInv.purchaseOrderNumber || foundInv.poNumber || '',
+              invoiceNumber: foundInv.invoiceNumber || foundInv.id,
+              pisn: foundInv.pisn || '',
+              supplier: foundInv.supplierName || foundInv.supplier || '',
+              date: foundInv.invoiceDate || foundInv.date || '',
+              createdAtFormatted: foundInv.createdAtFormatted || `${foundInv.invoiceDate || ''}`,
+              amount: Number(foundInv.subtotal || foundInv.amount || 0),
+              vat: Number(foundInv.vatAmount || foundInv.vat || 0),
+              totalAmount: Number(foundInv.totalAmount || 0),
+              items: invoiceItems,
+              approval: 'Approved',
+              approvedByName: foundInv.approvedByName || 'FINANCE CONTROLLER',
+              approvedByDesignation: 'Finance Controller (FC)',
+              approvedAt: foundInv.approvedAt || new Date().toISOString(),
+              preparedBy: foundInv.owner || '',
+              preparedByDesignation: 'Purchase Manager',
+              isInvoice: true,
+            });
+            return;
           }
         }
 
-        const stored = localStorage.getItem('crm_purchase_orders');
-        if (stored) {
-          const list = JSON.parse(stored);
-          if (Array.isArray(list) && list.length > 0) {
-            const found = list.find(
-              (p: any) =>
-                String(p.id) === String(poId) ||
-                String(p.poNumber).toLowerCase() === String(poId).toLowerCase()
-            );
-            if (found) {
-              setPo(found);
-              return;
-            }
-            if (activeStored) {
-              setPo(JSON.parse(activeStored));
-              return;
-            }
-            if (poId) {
-              setPo(list[0]);
-              return;
-            }
+        const poRes = await purchaseOrderApiService.getPurchaseOrders({ limit: 100 }).catch(() => null);
+        const list = poRes?.orders || [];
+        if (list.length > 0) {
+          const found = list.find(
+            (p: any) =>
+              String(p.id) === String(poId) ||
+              String(p.poNumber).toLowerCase() === String(poId).toLowerCase()
+          );
+          if (found) {
+            setPo(found);
+            return;
+          }
+          if (activeStored) {
+            setPo(JSON.parse(activeStored));
+            return;
+          }
+          if (poId) {
+            setPo(list[0]);
+            return;
           }
         }
       } catch (e) {

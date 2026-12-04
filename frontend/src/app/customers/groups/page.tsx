@@ -27,18 +27,7 @@ import {
 import { BackButton } from '@/components/ui/BackButton';
 import { cn } from '@/lib/utils';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
-
-interface CustomerGroupItem {
-  id: string;
-  name: string;
-  industry: string;
-  companiesCount: number;
-  totalAnnualSpend: number;
-  creditTerms: string;
-  discountRate: number;
-  priorityTier: 'Platinum' | 'Gold' | 'Silver' | 'Standard' | 'Tier 1 Enterprise' | 'Strategic Account';
-  colorBadge: string;
-}
+import { customerGroupApiService, type CustomerGroupItem } from '@/services/extendedApiService';
 
 const INITIAL_GROUPS: CustomerGroupItem[] = [];
 
@@ -49,14 +38,10 @@ function CustomerGroupsContent() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   React.useEffect(() => {
-    try {
-      const saved = localStorage.getItem('crm_customer_groups_data');
-      if (saved) {
-        setGroups(JSON.parse(saved));
-      }
-    } catch (e) {
-      console.error(e);
-    }
+    customerGroupApiService
+      .getGroups()
+      .then((list) => setGroups(list))
+      .catch((e) => console.error('[CustomerGroups] Failed to load groups from D1:', e));
   }, []);
 
   // Form State
@@ -73,7 +58,7 @@ function CustomerGroupsContent() {
     setTimeout(() => setToastMsg(null), 3500);
   };
 
-  const handleCreateGroup = (e: React.FormEvent) => {
+  const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name) return;
 
@@ -94,33 +79,33 @@ function CustomerGroupsContent() {
           : 'bg-blue-100 text-blue-800 border-blue-200',
     };
 
-    const updated = [...groups, newGroup];
-    setGroups(updated);
     try {
-      localStorage.setItem('crm_customer_groups_data', JSON.stringify(updated));
+      const created = await customerGroupApiService.createGroup(newGroup);
+      setGroups((prev) => [created, ...prev]);
+      setIsAddModalOpen(false);
+      setFormData({
+        name: '',
+        industry: '',
+        creditTerms: 'Net 30 Days',
+        discountRate: 10,
+        priorityTier: 'Gold',
+      });
+      showToast(`Customer Group "${created.name}" saved to database!`);
     } catch (err) {
-      console.error(err);
+      console.error('[CustomerGroups] Create failed:', err);
+      showToast('Failed to save Customer Group to database.');
     }
-    setIsAddModalOpen(false);
-    setFormData({
-      name: '',
-      industry: '',
-      creditTerms: 'Net 30 Days',
-      discountRate: 10,
-      priorityTier: 'Gold',
-    });
-    showToast(`Customer Group "${newGroup.name}" added successfully!`);
   };
 
-  const deleteGroup = (id: string) => {
-    const updated = groups.filter((g) => g.id !== id);
-    setGroups(updated);
+  const deleteGroup = async (id: string) => {
+    setGroups((prev) => prev.filter((g) => g.id !== id));
     try {
-      localStorage.setItem('crm_customer_groups_data', JSON.stringify(updated));
+      await customerGroupApiService.deleteGroup(id);
+      showToast('Customer group deleted from database');
     } catch (err) {
-      console.error(err);
+      console.error('[CustomerGroups] Delete failed:', err);
+      showToast('Failed to delete group from database');
     }
-    showToast('Customer group deleted');
   };
 
   const filtered = useMemo(() => {

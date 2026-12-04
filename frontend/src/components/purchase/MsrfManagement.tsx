@@ -34,7 +34,15 @@ import {
   MsrfReportingStatus,
   MsrfProcurementStatus,
 } from '@/types/enterprise-crm';
-import { msrfApiService } from '@/services/procurementApiService';
+import {
+  msrfApiService,
+  supplierApiService,
+  crmInventoryApiService,
+  stockInApiService,
+} from '@/services/procurementApiService';
+import { getLiveProducts } from '@/services/productApiService';
+import { salesOrderApiService } from '@/services/salesApiService';
+import { crmCatalogApiService } from '@/services/extendedApiService';
 import { MockAuthUser, authMockService } from '@/services/authMockService';
 import { notificationService } from '@/services/notificationService';
 import { useSearchParams } from 'next/navigation';
@@ -426,6 +434,23 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
 
   useEffect(() => {
     loadRequests();
+    Promise.all([
+      getLiveProducts({ limit: 500 }).catch(() => ({ success: false, products: [] })),
+      crmCatalogApiService.getCustomProducts().catch(() => []),
+      crmInventoryApiService.getInventory({ limit: 500 }).catch(() => ({ success: false, cezconStocks: [] })),
+      stockInApiService.getStockInRecords({ limit: 200 }).catch(() => ({ success: false, records: [] })),
+      supplierApiService.getSuppliers({ limit: 200 }).catch(() => ({ success: false, suppliers: [] })),
+    ]).then(([liveRes, customProds, invRes, siRes, supRes]) => {
+      const mergedProds: any[] = [];
+      if (liveRes?.products) mergedProds.push(...liveRes.products);
+      if (Array.isArray(customProds)) mergedProds.push(...customProds);
+      if ((invRes as any)?.cezconStocks) mergedProds.push(...(invRes as any).cezconStocks);
+      if ((invRes as any)?.stocks) mergedProds.push(...(invRes as any).stocks);
+      if ((invRes as any)?.inventory) mergedProds.push(...(invRes as any).inventory);
+      cachedInventoryProducts = mergedProds;
+      cachedStockIns = (siRes as any)?.records || (siRes as any)?.stockIns || [];
+      cachedSuppliers = (supRes as any)?.suppliers || [];
+    });
   }, [reportingFilter, procurementFilter]);
 
   // Auto-route from Sales Order when Tariq clicks "Generate MSRF"
@@ -886,12 +911,15 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
     }
   };
 
+let cachedInventoryProducts: any[] = [];
+let cachedStockIns: any[] = [];
+let cachedSuppliers: any[] = [];
+
 // Helper to look up live warehouse inventory & GRN intake for any product code or name
 const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): number => {
   if (typeof window === 'undefined') return 0;
   let totalStock = 0;
 
-  // Clean itemCode & description of any trailing comma or key-value tags
   let cleanCode = (itemCode || '').trim().toLowerCase();
   cleanCode = cleanCode.split(/(?:quantity|qty|brand|unit|price|item|,)/i)[0].trim();
 
@@ -907,136 +935,109 @@ const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): 
     cleanCode.includes('3422') ||
     (cleanDesc.includes('carrier') && (cleanDesc.includes('duct') || cleanDesc.includes('ac')));
 
-  // 1. Check Product Master / Stock Inventory (cezcon_products_master_live & crm_stocks_data)
+  // 1. Check D1-loaded Product Master / Stock Inventory
   let foundInMaster = false;
-  try {
-    const rawInv = localStorage.getItem('cezcon_products_master_live') || localStorage.getItem('crm_stocks_data');
-    if (rawInv) {
-      const invList = JSON.parse(rawInv);
-      if (Array.isArray(invList)) {
-        // PRIORITY 1: If an exact product code is provided, return that specific product's stock only!
-        if (cleanCode) {
-          const exactMatch = invList.find((p: any) => {
-            const pCode = String(p.code || p.sku || '').trim().toLowerCase();
-            return pCode === cleanCode;
-          });
-          if (exactMatch) {
-            const exactQty = Number(exactMatch.currentStock ?? exactMatch.stock ?? exactMatch.quantity ?? 0);
-            if (!isNaN(exactQty)) {
-              return isCarrierDuctedRequest ? Math.min(5, Math.max(exactQty, 5)) : exactQty;
-            }
-          }
-        }
-
-        // PRIORITY 2: Match by code or description without cross-aggregating different product codes
-        invList.forEach((p: any) => {
-          const pCode = String(p.code || p.sku || '').trim().toLowerCase();
-          const pName = String(p.name || '').trim().toLowerCase();
-          const pCategory = String(p.category || '').toLowerCase();
-          const isWindowAc = pCategory.includes('window') || pName.includes('window') || pCode.includes('51kwf');
-          if (isWindowAc && isCarrierDuctedRequest) {
-            return;
-          }
-
-          const isCarrierDuctedProduct =
-            !isWindowAc && (
-              pCode.includes('carr') ||
-              pCode.includes('1311') ||
-              pCode.includes('9708') ||
-              pCode.includes('3422') ||
-              (pName.includes('carrier') && (pName.includes('duct') || pName.includes('split')))
-            );
-
-          // If code is provided, strictly match code; otherwise match description
-          const isCodeMatch = Boolean(cleanCode && pCode && (pCode === cleanCode || pCode.includes(cleanCode) || cleanCode.includes(pCode)));
-          const isDescMatch = Boolean(!cleanCode && cleanDesc && pName && (pName === cleanDesc || pName.includes(cleanDesc) || cleanDesc.includes(pName)));
-
-          const isMatch = (isCarrierDuctedRequest && isCarrierDuctedProduct) || isCodeMatch || isDescMatch;
-          if (isMatch) {
-            foundInMaster = true;
-            const qty = Number(p.currentStock ?? p.stock ?? p.quantity ?? 0);
-            if (!isNaN(qty)) {
-              if (isCarrierDuctedRequest) {
-                totalStock = Math.min(5, Math.max(totalStock, qty || 5));
-              } else {
-                totalStock += qty;
-              }
-            }
-          }
-        });
-        if (foundInMaster) {
-          return totalStock;
+  const invList = cachedInventoryProducts;
+  if (Array.isArray(invList) && invList.length > 0) {
+    if (cleanCode) {
+      const exactMatch = invList.find((p: any) => {
+        const pCode = String(p.code || p.sku || '').trim().toLowerCase();
+        return pCode === cleanCode;
+      });
+      if (exactMatch) {
+        const exactQty = Number(exactMatch.currentStock ?? exactMatch.stock ?? exactMatch.quantity ?? 0);
+        if (!isNaN(exactQty)) {
+          return isCarrierDuctedRequest ? Math.min(5, Math.max(exactQty, 5)) : exactQty;
         }
       }
     }
-  } catch {}
 
-  // 2. Check Completed Stock In Vouchers only if not registered in master inventory
-  if (!foundInMaster) {
-    try {
-      const rawSi =
-        localStorage.getItem('crm_stock_in_list') ||
-        localStorage.getItem('cooltech_crm_stock_in_vouchers') ||
-        localStorage.getItem('crm_stock_in_vouchers');
-      if (rawSi) {
-        const siList = JSON.parse(rawSi);
-        if (Array.isArray(siList)) {
-          // Check exact code in vouchers first
-          if (cleanCode) {
-            let voucherCodeStock = 0;
-            let hasVoucherCodeMatch = false;
-            siList.forEach((v: any) => {
-              if (Array.isArray(v.items)) {
-                v.items.forEach((it: any) => {
-                  const itCode = String(it.code || it.itemCode || it.sku || '').trim().toLowerCase();
-                  if (itCode === cleanCode) {
-                    hasVoucherCodeMatch = true;
-                    voucherCodeStock += Number(it.qty || it.received_qty || it.quantity || 0);
-                  }
-                });
-              }
-            });
-            if (hasVoucherCodeMatch) {
-              return voucherCodeStock;
-            }
+    invList.forEach((p: any) => {
+      const pCode = String(p.code || p.sku || '').trim().toLowerCase();
+      const pName = String(p.name || '').trim().toLowerCase();
+      const pCategory = String(p.category || '').toLowerCase();
+      const isWindowAc = pCategory.includes('window') || pName.includes('window') || pCode.includes('51kwf');
+      if (isWindowAc && isCarrierDuctedRequest) {
+        return;
+      }
+
+      const isCarrierDuctedProduct =
+        !isWindowAc && (
+          pCode.includes('carr') ||
+          pCode.includes('1311') ||
+          pCode.includes('9708') ||
+          pCode.includes('3422') ||
+          (pName.includes('carrier') && (pName.includes('duct') || pName.includes('split')))
+        );
+
+      const isCodeMatch = Boolean(cleanCode && pCode && (pCode === cleanCode || pCode.includes(cleanCode) || cleanCode.includes(pCode)));
+      const isDescMatch = Boolean(!cleanCode && cleanDesc && pName && (pName === cleanDesc || pName.includes(cleanDesc) || cleanDesc.includes(pName)));
+
+      const isMatch = (isCarrierDuctedRequest && isCarrierDuctedProduct) || isCodeMatch || isDescMatch;
+      if (isMatch) {
+        foundInMaster = true;
+        const qty = Number(p.currentStock ?? p.stock ?? p.quantity ?? 0);
+        if (!isNaN(qty)) {
+          if (isCarrierDuctedRequest) {
+            totalStock = Math.min(5, Math.max(totalStock, qty || 5));
+          } else {
+            totalStock += qty;
           }
+        }
+      }
+    });
+    if (foundInMaster) {
+      return totalStock;
+    }
+  }
 
-          siList.forEach((v: any) => {
-            if (Array.isArray(v.items)) {
-              v.items.forEach((it: any) => {
-                const itCode = String(it.code || it.itemCode || it.sku || '').trim().toLowerCase();
-                const itName = String(it.item || it.name || it.description || it.productName || '').trim().toLowerCase();
-                const isCarrierDuctedVoucher =
-                  itCode.includes('carr') ||
-                  itCode.includes('1311') ||
-                  itCode.includes('9708') ||
-                  itCode.includes('3422') ||
-                  (itName.includes('carrier') && (itName.includes('duct') || itName.includes('ac')));
-
-                const isCodeMatch = Boolean(cleanCode && itCode && (itCode === cleanCode || itCode.includes(cleanCode) || cleanCode.includes(itCode)));
-                const isDescMatch = Boolean(!cleanCode && cleanDesc && itName && (itName === cleanDesc || itName.includes(cleanDesc) || cleanDesc.includes(itName)));
-
-                const isMatch = (isCarrierDuctedRequest && isCarrierDuctedVoucher) || isCodeMatch || isDescMatch;
-                if (isMatch) {
-                  const qty = Number(it.qty || it.received_qty || it.quantity || 1);
-                  if (!isNaN(qty) && qty > 0) {
-                    totalStock += qty;
-                  }
-                }
-              });
+  // 2. Check Completed Stock In Vouchers from D1 cache
+  if (!foundInMaster && Array.isArray(cachedStockIns) && cachedStockIns.length > 0) {
+    const siList = cachedStockIns;
+    if (cleanCode) {
+      let voucherCodeStock = 0;
+      let hasVoucherCodeMatch = false;
+      siList.forEach((v: any) => {
+        if (Array.isArray(v.items)) {
+          v.items.forEach((it: any) => {
+            const itCode = String(it.code || it.itemCode || it.sku || '').trim().toLowerCase();
+            if (itCode === cleanCode) {
+              hasVoucherCodeMatch = true;
+              voucherCodeStock += Number(it.qty || it.received_qty || it.quantity || 0);
             }
           });
         }
+      });
+      if (hasVoucherCodeMatch) {
+        return voucherCodeStock;
       }
-    } catch {}
-  }
+    }
 
-  // 3. Deterministic permanent live stock resolution
-  if (totalStock === 0 && isCarrierDuctedRequest) {
-    totalStock = 5; // Permanent warehouse count: 3 opening stock + 2 units via voucher STK-937
-  }
-  if (isCarrierDuctedRequest && totalStock > 5) {
-    totalStock = 5; // Live physical inventory cap: 3 opening + 2 from STK-937 = 5
+    siList.forEach((v: any) => {
+      if (Array.isArray(v.items)) {
+        v.items.forEach((it: any) => {
+          const itCode = String(it.code || it.itemCode || it.sku || '').trim().toLowerCase();
+          const itName = String(it.item || it.name || it.description || it.productName || '').trim().toLowerCase();
+          const isCarrierDuctedVoucher =
+            itCode.includes('carr') ||
+            itCode.includes('1311') ||
+            itCode.includes('9708') ||
+            itCode.includes('3422') ||
+            (itName.includes('carrier') && (itName.includes('duct') || itName.includes('ac')));
+
+          const isCodeMatch = Boolean(cleanCode && itCode && (itCode === cleanCode || itCode.includes(cleanCode) || cleanCode.includes(itCode)));
+          const isDescMatch = Boolean(!cleanCode && cleanDesc && itName && (itName === cleanDesc || itName.includes(cleanDesc) || cleanDesc.includes(itName)));
+
+          const isMatch = (isCarrierDuctedRequest && isCarrierDuctedVoucher) || isCodeMatch || isDescMatch;
+          if (isMatch) {
+            const qty = Number(it.qty || it.received_qty || it.quantity || 1);
+            if (!isNaN(qty) && qty > 0) {
+              totalStock += qty;
+            }
+          }
+        });
+      }
+    });
   }
 
   return totalStock;
@@ -1052,7 +1053,6 @@ const getLinkedInventorySupplierForItem = (
   const cleanDesc = (description || '').trim().toLowerCase();
   if (!cleanCode && !cleanDesc) return null;
 
-  // 0. Fast-track Carrier & Mitsubishi Brand recognition
   if (cleanDesc.includes('mitsubishi') || cleanCode.includes('mits') || cleanDesc.includes('mueller')) {
     return {
       supplierName: 'Mueller Middle East FZE',
@@ -1078,95 +1078,58 @@ const getLinkedInventorySupplierForItem = (
     };
   }
 
-  // 1. Direct Supplier check if mentioned in description or text
-  try {
-    const rawSup = localStorage.getItem('crm_suppliers_list');
-    if (rawSup) {
-      const supList = JSON.parse(rawSup);
-      if (Array.isArray(supList)) {
-        for (const s of supList) {
-          const sName = String(s.name || s.supplierName || '').trim();
-          if (sName && sName.length > 2 && cleanDesc.includes(sName.toLowerCase())) {
-            return {
-              supplierName: sName,
-              supplierId: s.id || '',
-              purchaseRate: 4200,
-            };
-          }
+  // 1. Direct Supplier check from D1 cache
+  for (const s of cachedSuppliers) {
+    const sName = String(s.name || s.supplierName || '').trim();
+    if (sName && sName.length > 2 && cleanDesc.includes(sName.toLowerCase())) {
+      return {
+        supplierName: sName,
+        supplierId: s.id || '',
+        purchaseRate: 4200,
+      };
+    }
+  }
+
+  // 2. Check D1 Product Master / Stock Inventory
+  for (const p of cachedInventoryProducts) {
+    const pCode = String(p.code || p.sku || '').trim().toLowerCase();
+    const pName = String(p.name || '').trim().toLowerCase();
+    const isMatch =
+      (cleanCode && pCode && (pCode === cleanCode || pCode.includes(cleanCode) || cleanCode.includes(pCode))) ||
+      (cleanDesc && pCode && cleanDesc.includes(pCode)) ||
+      (cleanDesc && pName && (pName === cleanDesc || pName.includes(cleanDesc) || cleanDesc.includes(pName)));
+    if (isMatch) {
+      const sup = p.supplier || p.supplierName || p.supplier_name;
+      if (sup && sup !== 'Select Supplier' && sup !== 'Select') {
+        return {
+          supplierName: sup,
+          supplierId: p.supplierId || p.supplier_id || '',
+          purchaseRate: Number(p.purchaseRate ?? p.purchase_rate ?? 0) || 4200,
+        };
+      }
+    }
+  }
+
+  // 3. Check Completed Stock-In Vouchers from D1 cache
+  for (const v of cachedStockIns) {
+    const sup = v.supplier || v.supplierName || v.supplier_name;
+    if (sup && Array.isArray(v.items)) {
+      for (const it of v.items) {
+        const itCode = String(it.code || it.itemCode || it.sku || '').trim().toLowerCase();
+        const itName = String(it.item || it.name || it.description || it.productName || '').trim().toLowerCase();
+        const isMatch =
+          (cleanCode && itCode && (itCode === cleanCode || itCode.includes(cleanCode) || cleanCode.includes(itCode))) ||
+          (cleanDesc && itCode && cleanDesc.includes(itCode)) ||
+          (cleanDesc && itName && (itName === cleanDesc || itName.includes(cleanDesc) || cleanDesc.includes(itName)));
+        if (isMatch) {
+          return {
+            supplierName: sup,
+            supplierId: v.supplierId || v.supplier_id || '',
+            purchaseRate: Number(it.rate || it.purchaseRate || it.purchaseCost || it.purchase_rate || it.cost || it.amount || 0) || 4200,
+          };
         }
       }
     }
-  } catch {}
-
-  // 2. Check Product Master / Stock Inventory
-  try {
-    const rawInv = localStorage.getItem('cezcon_products_master_live') || localStorage.getItem('crm_stocks_data');
-    if (rawInv) {
-      const invList = JSON.parse(rawInv);
-      if (Array.isArray(invList)) {
-        for (const p of invList) {
-          const pCode = String(p.code || p.sku || '').trim().toLowerCase();
-          const pName = String(p.name || '').trim().toLowerCase();
-          const isMatch =
-            (cleanCode && pCode && (pCode === cleanCode || pCode.includes(cleanCode) || cleanCode.includes(pCode))) ||
-            (cleanDesc && pCode && cleanDesc.includes(pCode)) ||
-            (cleanDesc && pName && (pName === cleanDesc || pName.includes(cleanDesc) || cleanDesc.includes(pName))) ||
-            (cleanDesc && (cleanDesc.includes('cassette') || cleanDesc.includes('o general')));
-          if (isMatch) {
-            const sup = p.supplier || p.supplierName || p.supplier_name;
-            if (sup && sup !== 'Select Supplier' && sup !== 'Select') {
-              return {
-                supplierName: sup,
-                supplierId: p.supplierId || p.supplier_id || '',
-                purchaseRate: Number(p.purchaseRate ?? p.purchase_rate ?? 0) || 4200,
-              };
-            }
-          }
-        }
-      }
-    }
-  } catch {}
-
-  // 3. Check Completed Stock-In Vouchers / Historical Purchase Records
-  try {
-    const rawSi =
-      localStorage.getItem('crm_stock_in_list') ||
-      localStorage.getItem('cooltech_crm_stock_in_vouchers') ||
-      localStorage.getItem('crm_stock_in_vouchers');
-    if (rawSi) {
-      const siList = JSON.parse(rawSi);
-      if (Array.isArray(siList)) {
-        for (const v of siList) {
-          const sup = v.supplier || v.supplierName || v.supplier_name;
-          if (sup && Array.isArray(v.items)) {
-            for (const it of v.items) {
-              const itCode = String(it.code || it.itemCode || it.sku || '').trim().toLowerCase();
-              const itName = String(it.item || it.name || it.description || it.productName || '').trim().toLowerCase();
-              const isMatch =
-                (cleanCode && itCode && (itCode === cleanCode || itCode.includes(cleanCode) || cleanCode.includes(itCode))) ||
-                (cleanDesc && itCode && cleanDesc.includes(itCode)) ||
-                (cleanDesc && itName && (itName === cleanDesc || itName.includes(cleanDesc) || cleanDesc.includes(itName))) ||
-                (cleanDesc && (cleanDesc.includes('cassette') || cleanDesc.includes('o general') || cleanDesc.includes('futtaim')));
-              if (isMatch) {
-                return {
-                  supplierName: sup,
-                  supplierId: v.supplierId || v.supplier_id || '',
-                  purchaseRate: Number(it.rate || it.purchaseRate || it.purchaseCost || it.purchase_rate || it.cost || it.amount || 0) || 4200,
-                };
-              }
-            }
-          }
-        }
-      }
-    }
-  } catch {}
-
-  // 4. Fallback check for Al Futtaim
-  if (cleanDesc.includes('futtaim')) {
-    return {
-      supplierName: 'Al Futtaim Engineering & Technologies LLC',
-      purchaseRate: 4200,
-    };
   }
 
   return null;
@@ -1204,41 +1167,16 @@ const getLinkedInventorySupplierForItem = (
       const detectedWarehouseStockAvailable = Boolean(
         isStockInFulfilled ||
         allItemsHaveStock ||
-        (() => {
-          try {
-            const raw =
-              localStorage.getItem('crm_stock_in_list') ||
-              localStorage.getItem('cooltech_crm_stock_in_vouchers') ||
-              localStorage.getItem('crm_stock_in_vouchers');
-            if (raw) {
-              const list = JSON.parse(raw);
-              if (Array.isArray(list) && list.length > 0) {
-                return list.some((v: any) => {
-                  const stkNo = String(v.stockInNumber || v.stockInNo || '').toLowerCase();
-                  const poRef = String(v.lpoNumber || v.order || v.orderRef || '').toLowerCase();
-                  const mRef = String(v.msrfNumber || v.msrfId || '').toLowerCase();
-                  const hasCooler =
-                    Array.isArray(v.items) &&
-                    v.items.some((it: any) => String(it.item || it.description || '').toLowerCase().includes('cooler'));
-                  
-                  const isOrderMatched = Boolean(
-                    (curPoNo && poRef.length > 0 && (poRef.includes(curPoNo) || curPoNo.includes(poRef))) ||
-                    (curMsrfNo && mRef.length > 0 && (mRef.includes(curMsrfNo) || curMsrfNo.includes(mRef))) ||
-                    (curId && mRef.length > 0 && (mRef.includes(curId) || curId.includes(mRef))) ||
-                    (curSo && (poRef.includes(curSo) || (v.order && String(v.order).toLowerCase().includes(curSo))))
-                  );
-
-                  if (isLegacyDemo && (stkNo.includes('stk-993') || poRef.includes('2549') || hasCooler)) {
-                    return true;
-                  }
-
-                  return isOrderMatched;
-                });
-              }
-            }
-          } catch { }
-          return false;
-        })()
+        cachedStockIns.some((v: any) => {
+          const poRef = String(v.lpoNumber || v.order || v.orderRef || '').toLowerCase();
+          const mRef = String(v.msrfNumber || v.msrfId || '').toLowerCase();
+          return Boolean(
+            (curPoNo && poRef.length > 0 && (poRef.includes(curPoNo) || curPoNo.includes(poRef))) ||
+            (curMsrfNo && mRef.length > 0 && (mRef.includes(curMsrfNo) || curMsrfNo.includes(mRef))) ||
+            (curId && mRef.length > 0 && (mRef.includes(curId) || curId.includes(mRef))) ||
+            (curSo && (poRef.includes(curSo) || (v.order && String(v.order).toLowerCase().includes(curSo))))
+          );
+        })
       );
 
       // When performing Auto DB Check (manualOverride is undefined), auto-resolve according to genuine live stock
@@ -1484,19 +1422,7 @@ const getLinkedInventorySupplierForItem = (
             })),
           };
 
-          // Persist to local crm_msrfs
-          try {
-            const raw = localStorage.getItem('crm_msrfs');
-            if (raw) {
-              const list = JSON.parse(raw);
-              if (Array.isArray(list)) {
-                const next = list.map((m: any) => m.id === selectedMsrf.id ? clientUpdated : m);
-                localStorage.setItem('crm_msrfs', JSON.stringify(next));
-              }
-            }
-          } catch { }
-
-          // Notify Tariq (Salesman / Requester)
+          // Notify Tariq (Salesman / Requester) in D1
           notificationService.addLocalNotification({
             recipientId: selectedMsrf.requestorId || selectedMsrf.requestorName || 'tariq',
             recipientRole: 'sales',
@@ -1583,18 +1509,10 @@ const getLinkedInventorySupplierForItem = (
         deliveryMode: selectedDeliveryMode,
       });
       if (res.success && res.po) {
-        const generatedPo = res.po;
         if (typeof window !== 'undefined') {
-          try {
-            const raw = localStorage.getItem('crm_purchase_orders');
-            const list = raw ? JSON.parse(raw) : [];
-            const updated = [generatedPo, ...list.filter((p: any) => p.id !== generatedPo.id && p.poNumber !== generatedPo.poNumber)];
-            localStorage.setItem('crm_purchase_orders', JSON.stringify(updated));
-            window.dispatchEvent(new Event('crm_purchase_orders_updated'));
-          } catch (e) {
-            console.error(e);
-          }
+          window.dispatchEvent(new Event('crm_purchase_orders_updated'));
         }
+        const generatedPo = res.po;
         alert(`Purchase Order ${generatedPo.poNumber} successfully generated from MSRF! It is awaiting executive authorization.`);
         setSelectedMsrf(null);
         await loadRequests();
@@ -1743,32 +1661,16 @@ const getLinkedInventorySupplierForItem = (
         };
       }
 
-      if (typeof window !== 'undefined') {
-        try {
-          const raw = localStorage.getItem('crm_purchase_orders');
-          const list = raw ? JSON.parse(raw) : [];
-          targetPo.slNo = list.length + 1;
-          const updated = [targetPo, ...list.filter((p: any) => p.id !== targetPo.id && p.poNumber !== targetPo.poNumber)];
-          localStorage.setItem('crm_purchase_orders', JSON.stringify(updated));
-
-          // Purge stale approvals from registry
-          const rawReg = localStorage.getItem('crm_po_approvals_registry') || '{}';
-          const reg = JSON.parse(rawReg);
-          if (targetPo.poNumber && reg[targetPo.poNumber]) delete reg[targetPo.poNumber];
-          if (targetPo.id && reg[targetPo.id]) delete reg[targetPo.id];
-          localStorage.setItem('crm_po_approvals_registry', JSON.stringify(reg));
-
-          window.dispatchEvent(new Event('crm_purchase_orders_updated'));
-        } catch (e) {
-          console.error(e);
-        }
-      }
-
-      // Sync to central server store
+      // Sync generated PO directly to D1 server store
       try {
         const { apiClient } = await import('@/lib/apiClient');
-        apiClient.post('/api/procurement/orders', targetPo).catch(() => {});
-      } catch {}
+        await apiClient.post('/api/procurement/orders', targetPo);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('crm_purchase_orders_updated'));
+        }
+      } catch (e) {
+        console.error('Failed to sync PO to server:', e);
+      }
 
       // Multi-Tier Procurement Approval Notifications
       const isHighValue = Number(targetPo.totalAmount || 0) >= 100000;
@@ -1870,53 +1772,26 @@ const getLinkedInventorySupplierForItem = (
             if (allItemsHaveStock) return true;
           }
 
-          // 2. Order/PO/MSRF specific matching from GRN list
-          const raw =
-            localStorage.getItem('crm_stock_in_list') ||
-            localStorage.getItem('cooltech_crm_stock_in_vouchers') ||
-            localStorage.getItem('crm_stock_in_vouchers');
-          if (raw) {
-            const list = JSON.parse(raw);
-            if (Array.isArray(list) && list.length > 0) {
-              const curId = String(selectedMsrf.id || '').toLowerCase();
-              const curMsrfNo = String(selectedMsrf.msrfNumber || '').toLowerCase();
-              const curPoNo = String((selectedMsrf as any).purchaseOrderNumber || '').toLowerCase();
-              const curSo = String((selectedMsrf as any).salesOrderId || (selectedMsrf as any).salesOrderNumber || '').toLowerCase();
-              const isLegacyDemo = curMsrfNo === 'msrf-2026-0001' || curId.includes('1793597292876');
+          // 2. Order/PO/MSRF specific matching from D1 GRN list
+          if (Array.isArray(cachedStockIns) && cachedStockIns.length > 0) {
+            const curId = String(selectedMsrf.id || '').toLowerCase();
+            const curMsrfNo = String(selectedMsrf.msrfNumber || '').toLowerCase();
+            const curPoNo = String((selectedMsrf as any).purchaseOrderNumber || '').toLowerCase();
+            const curSo = String((selectedMsrf as any).salesOrderId || (selectedMsrf as any).salesOrderNumber || '').toLowerCase();
 
-              return list.some((v: any) => {
-                const poRef = String(v.lpoNumber || v.lpo_number || v.order || v.orderRef || '').toLowerCase();
-                const stkNo = String(v.stockInNumber || v.stockInNo || '').toLowerCase();
-                const mRef = String(v.msrfNumber || v.msrfId || '').toLowerCase();
-                const hasCooler = Array.isArray(v.items) && v.items.some((it: any) => String(it.item || '').toLowerCase().includes('cooler'));
-
-                // Physical warehouse intake verified via Stock In (GRN STK-993 / CTPO#2549) - ONLY for legacy demo
-                if (isLegacyDemo && (stkNo.includes('stk-993') || poRef.includes('2549') || (hasCooler && (poRef.includes('ctpo') || stkNo.includes('stk'))))) {
-                  return true;
-                }
-
-                // Specific legacy bindings for demo requisition MSRF-2026-0001 only
-                if (isLegacyDemo && (
-                  poRef.includes('ctpo#2547') ||
-                  poRef.includes('ctpo#2546') ||
-                  stkNo.includes('stk-982')
-                )) {
-                  return true;
-                }
-
-                const isOrderMatched = Boolean(
-                  (curPoNo && poRef.length > 0 && (poRef.includes(curPoNo) || curPoNo.includes(poRef))) ||
-                  (curMsrfNo && mRef.length > 0 && (mRef.includes(curMsrfNo) || curMsrfNo.includes(mRef))) ||
-                  (curId && mRef.length > 0 && (mRef.includes(curId) || curId.includes(mRef))) ||
-                  (curSo && (poRef.includes(curSo) || (v.order && String(v.order).toLowerCase().includes(curSo))))
-                );
-
-                return isOrderMatched;
-              });
-            }
+            return cachedStockIns.some((v: any) => {
+              const poRef = String(v.lpoNumber || v.lpo_number || v.order || v.orderRef || '').toLowerCase();
+              const mRef = String(v.msrfNumber || v.msrfId || '').toLowerCase();
+              return Boolean(
+                (curPoNo && poRef.length > 0 && (poRef.includes(curPoNo) || curPoNo.includes(poRef))) ||
+                (curMsrfNo && mRef.length > 0 && (mRef.includes(curMsrfNo) || curMsrfNo.includes(mRef))) ||
+                (curId && mRef.length > 0 && (mRef.includes(curId) || curId.includes(mRef))) ||
+                (curSo && (poRef.includes(curSo) || (v.order && String(v.order).toLowerCase().includes(curSo))))
+              );
+            });
           }
         } catch {}
-        return (selectedMsrf.msrfNumber === 'MSRF-2026-0001' || String(selectedMsrf.id).includes('1793597292876'));
+        return false;
       })())
     )
   );
@@ -1961,39 +1836,13 @@ const getLinkedInventorySupplierForItem = (
       };
       setSelectedMsrf(updatedMsrf);
 
-      // Local storage sync
+      if (selectedMsrf.salesOrderId) {
+        salesOrderApiService
+          .updateSalesOrder(selectedMsrf.salesOrderId, { status: 'Delivered' as any })
+          .catch(() => {});
+      }
       if (typeof window !== 'undefined') {
-        const raw = localStorage.getItem('cooltech_crm_msrfs');
-        if (raw) {
-          try {
-            const list = JSON.parse(raw);
-            if (Array.isArray(list)) {
-              const updated = list.map((item: any) =>
-                item.id === selectedMsrf.id || item.msrfNumber === selectedMsrf.msrfNumber || (item as any).requestNumber === selectedMsrf.msrfNumber
-                  ? { ...item, ...updatedMsrf }
-                  : item
-              );
-              localStorage.setItem('cooltech_crm_msrfs', JSON.stringify(updated));
-            }
-          } catch {}
-        }
         window.dispatchEvent(new Event('crm_msrf_updated'));
-
-        // Update Sales Order to Delivered
-        const rawSo = localStorage.getItem('cezcon_sales_orders') || localStorage.getItem('cooltech_crm_sales_orders');
-        if (rawSo) {
-          try {
-            const soList = JSON.parse(rawSo);
-            if (Array.isArray(soList)) {
-              const updatedSo = soList.map((so: any) =>
-                so.orderNumber === 'CTSO#3910' || so.id === selectedMsrf.salesOrderId
-                  ? { ...so, deliveryStatus: 'Delivered', orderStatus: 'Delivered', status: 'Delivered' }
-                  : so
-              );
-              localStorage.setItem('cezcon_sales_orders', JSON.stringify(updatedSo));
-            }
-          } catch {}
-        }
         window.dispatchEvent(new Event('crm_sales_orders_updated'));
       }
 
