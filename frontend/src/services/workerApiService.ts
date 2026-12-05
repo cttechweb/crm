@@ -36,7 +36,7 @@ export const workerApiService = {
       attendance: WorkerShiftAttendance;
       message?: string;
     }>('/api/worker/attendance/clock-in', {
-      body: { location },
+      location,
     });
 
     return res.attendance;
@@ -74,7 +74,7 @@ export const workerApiService = {
       success: boolean;
       timesheet: any;
       message?: string;
-    }>('/api/worker/timesheets', { body: entry });
+    }>('/api/worker/timesheets', entry);
 
     return {
       id: res.timesheet.id,
@@ -94,7 +94,7 @@ export const workerApiService = {
       success: boolean;
       message?: string;
     }>(`/api/worker/timesheets/${encodeURIComponent(id)}/status`, {
-      body: { status },
+      status,
     });
 
     return res;
@@ -122,7 +122,7 @@ export const workerApiService = {
       success: boolean;
       request: any;
       message?: string;
-    }>('/api/worker/material-requests', { body: request });
+    }>('/api/worker/material-requests', request);
 
     return {
       id: res.request.id,
@@ -148,7 +148,7 @@ export const workerApiService = {
       success: boolean;
       message?: string;
     }>(`/api/worker/material-requests/${encodeURIComponent(id)}/status`, {
-      body: { status },
+      status,
     });
 
     return res;

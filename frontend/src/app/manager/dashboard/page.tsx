@@ -79,11 +79,11 @@ export default function ManagerDashboardPage() {
   useEffect(() => {
     const syncUser = () => {
       const u = authMockService.getCurrentUser();
-      if (u) setCurrentUser(u);
+      setCurrentUser(u || null);
     };
     syncUser();
     const unsub = authMockService.onAuthStateChanged((u) => {
-      if (u) setCurrentUser(u);
+      setCurrentUser(u || null);
     });
     window.addEventListener('storage', syncUser);
     window.addEventListener('crm_auth_updated', syncUser);
@@ -165,6 +165,12 @@ export default function ManagerDashboardPage() {
 
   // Load material requests, activities, and departments strictly from D1
   const refreshLiveExternalData = useCallback(async () => {
+    if (!authMockService.getCurrentUser()) {
+      setMaterialRequestsList(BASELINE_MATERIALS);
+      setRecentCustomActivities([]);
+      setSalesDepartments([]);
+      return;
+    }
     try {
       const [msrfRes, savedDepts, savedActs] = await Promise.all([
         msrfApiService.getMSRFs().catch(() => ({ success: false, requests: [] })),
@@ -227,16 +233,22 @@ export default function ManagerDashboardPage() {
 
     window.addEventListener('crm_users_updated', handleUpdate);
     window.addEventListener('crm_departments_updated', handleUpdate);
+    window.addEventListener('crm_settings_updated', handleUpdate);
     window.addEventListener('crm_tasks_updated', handleUpdate);
+    window.addEventListener('crm_msrf_updated', handleUpdate);
     window.addEventListener('cool_materials_updated', handleUpdate);
     window.addEventListener('crm_activities_updated', handleUpdate);
+    window.addEventListener('crm_auth_updated', handleUpdate);
 
     return () => {
       window.removeEventListener('crm_users_updated', handleUpdate);
       window.removeEventListener('crm_departments_updated', handleUpdate);
+      window.removeEventListener('crm_settings_updated', handleUpdate);
       window.removeEventListener('crm_tasks_updated', handleUpdate);
+      window.removeEventListener('crm_msrf_updated', handleUpdate);
       window.removeEventListener('cool_materials_updated', handleUpdate);
       window.removeEventListener('crm_activities_updated', handleUpdate);
+      window.removeEventListener('crm_auth_updated', handleUpdate);
     };
   }, [refreshLiveExternalData]);
 

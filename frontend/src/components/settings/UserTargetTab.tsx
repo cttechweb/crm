@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Plus, Target, Award, TrendingUp, DollarSign, Users, X, Check, CheckCircle2 } from 'lucide-react';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { userTargetApiService } from '@/services/settingsApiService';
+import { authMockService } from '@/services/authMockService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 interface UserTargetRow {
   id?: string;
@@ -34,33 +36,39 @@ export function UserTargetTab() {
     period: 'Q1 - 2026',
   });
 
-  useEffect(() => {
-    let isMounted = true;
-    async function loadUserTargets() {
-      try {
-        const serverTargets = await userTargetApiService.getUserTargets(2026);
-        if (isMounted && serverTargets.length > 0) {
-          setCustomTargets(
-            serverTargets.map((st) => ({
-              id: st.id,
-              name: st.name,
-              role: st.role,
-              deals: st.deals,
-              targetRev: st.targetRev,
-              closedRev: st.closedRev || 0,
-              pct: st.targetRev > 0 ? Math.round(((st.closedRev || 0) / st.targetRev) * 100) : 0,
-            }))
-          );
-        }
-      } catch (e) {
-        console.warn('Failed to load user targets from API:', e);
-      }
+  const loadUserTargets = useCallback(async () => {
+    if (!authMockService.getCurrentUser()) {
+      setCustomTargets([]);
+      return;
     }
-    loadUserTargets();
-    return () => {
-      isMounted = false;
-    };
+    try {
+      const serverTargets = await userTargetApiService.getUserTargets(2026);
+      setCustomTargets(
+        serverTargets.map((st) => ({
+          id: st.id,
+          name: st.name,
+          role: st.role,
+          deals: st.deals,
+          targetRev: st.targetRev,
+          closedRev: st.closedRev || 0,
+          pct: st.targetRev > 0 ? Math.round(((st.closedRev || 0) / st.targetRev) * 100) : 0,
+        }))
+      );
+    } catch (e) {
+      console.warn('Failed to load user targets from API:', e);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadUserTargets();
+    const handleSync = () => void loadUserTargets();
+    window.addEventListener('crm_settings_updated', handleSync);
+    window.addEventListener('crm_auth_updated', handleSync);
+    return () => {
+      window.removeEventListener('crm_settings_updated', handleSync);
+      window.removeEventListener('crm_auth_updated', handleSync);
+    };
+  }, [loadUserTargets]);
 
   const targets = useMemo(() => {
     // Generate targets from active CRM users
@@ -158,6 +166,7 @@ export function UserTargetTab() {
         period: targetForm.period,
         year: 2026,
       });
+      broadcastCrmEvent('crm_settings_updated');
       setToastMsg(`Target quota for ${targetForm.name} successfully saved to CRM backend!`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Target quota saved locally.';

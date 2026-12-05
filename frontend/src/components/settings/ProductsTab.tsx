@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { getLiveProducts } from '@/services/productApiService';
 import { crmCatalogApiService } from '@/services/extendedApiService';
+import { authMockService } from '@/services/authMockService';
+import { broadcastCrmEvent } from '@/services/syncService';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
@@ -306,34 +308,44 @@ export function ProductsTab() {
   // Live Cross-Tab & Context Sync Listener
   useEffect(() => {
     const handleLiveSync = () => {
+      if (!authMockService.getCurrentUser()) {
+        setProducts([]);
+        return;
+      }
       if (!isFormViewOpen) {
         fetchLiveProducts(searchTerm, filterCategory, filterBrand);
       }
     };
 
     window.addEventListener('crm_products_updated', handleLiveSync);
-    return () => window.removeEventListener('crm_products_updated', handleLiveSync);
+    window.addEventListener('crm_refresh_inventory_now', handleLiveSync);
+    window.addEventListener('crm_auth_updated', handleLiveSync);
+    return () => {
+      window.removeEventListener('crm_products_updated', handleLiveSync);
+      window.removeEventListener('crm_refresh_inventory_now', handleLiveSync);
+      window.removeEventListener('crm_auth_updated', handleLiveSync);
+    };
   }, [isFormViewOpen, fetchLiveProducts, searchTerm, filterCategory, filterBrand]);
 
   // D1 Persist & Live Broadcast
   const saveProducts = (updated: ProductSettingItem[]) => {
     setProducts(updated);
-    window.dispatchEvent(new Event('crm_data_updated'));
+    broadcastCrmEvent('crm_data_updated');
   };
 
   const saveUnits = (updated: ProductUnitItem[]) => {
     setUnits(updated);
-    window.dispatchEvent(new Event('crm_product_units_updated'));
+    broadcastCrmEvent('crm_product_units_updated');
   };
 
   const saveBrands = (updated: ProductBrandItem[]) => {
     setBrands(updated);
-    window.dispatchEvent(new Event('crm_product_brands_updated'));
+    broadcastCrmEvent('crm_product_brands_updated');
   };
 
   const saveCategories = (updated: ProductCategoryItem[]) => {
     setCategories(updated);
-    window.dispatchEvent(new Event('crm_product_categories_updated'));
+    broadcastCrmEvent('crm_product_categories_updated');
   };
 
   // ----------------------------------------------------
@@ -431,7 +443,13 @@ export function ProductsTab() {
       saveProducts(updated);
       const editedItem = updated.find((p) => p.id === editingProductId);
       if (editedItem) {
-        crmCatalogApiService.saveProduct(editedItem).catch((e) => console.error('Failed to save product to D1:', e));
+        crmCatalogApiService
+          .saveProduct(editedItem)
+          .then(() => {
+            broadcastCrmEvent('crm_products_updated');
+            broadcastCrmEvent('crm_refresh_inventory_now');
+          })
+          .catch((e) => console.error('Failed to save product to D1:', e));
       }
       showToast(`Product "${formData.name.trim()}" updated successfully.`);
     } else {
@@ -455,7 +473,13 @@ export function ProductsTab() {
         status: formData.status,
       };
       saveProducts([newItem, ...products]);
-      crmCatalogApiService.saveProduct(newItem).catch((e) => console.error('Failed to create product in D1:', e));
+      crmCatalogApiService
+        .saveProduct(newItem)
+        .then(() => {
+          broadcastCrmEvent('crm_products_updated');
+          broadcastCrmEvent('crm_refresh_inventory_now');
+        })
+        .catch((e) => console.error('Failed to create product in D1:', e));
       showToast(`Product "${newItem.name}" added successfully.`);
     }
 
@@ -470,16 +494,32 @@ export function ProductsTab() {
     setOpenDropdownId(null);
     const target = updated.find((p) => p.id === id);
     if (target) {
-      crmCatalogApiService.saveProduct(target).catch((e) => console.error('Failed to update product in D1:', e));
+      crmCatalogApiService
+        .saveProduct(target)
+        .then(() => {
+          broadcastCrmEvent('crm_products_updated');
+          broadcastCrmEvent('crm_refresh_inventory_now');
+        })
+        .catch((e) => console.error('Failed to update product in D1:', e));
     }
     showToast(`Product "${target?.name}" set to ${target?.status ? 'Active' : 'Inactive'}.`);
   };
 
   const handleConfirmDeleteProduct = () => {
     if (!productToDelete) return;
+    const prevList = products;
     const updated = products.filter((p) => p.id !== productToDelete.id);
     saveProducts(updated);
-    crmCatalogApiService.deleteProduct(productToDelete.id).catch((e) => console.error('Failed to delete product in D1:', e));
+    crmCatalogApiService
+      .deleteProduct(productToDelete.id)
+      .then(() => {
+        broadcastCrmEvent('crm_products_updated');
+        broadcastCrmEvent('crm_refresh_inventory_now');
+      })
+      .catch((e) => {
+        console.error('Failed to delete product in D1:', e);
+        saveProducts(prevList);
+      });
     showToast(`Product "${productToDelete.name}" deleted.`);
     setIsDeleteModalOpen(false);
     setProductToDelete(null);
@@ -1941,7 +1981,10 @@ export function ProductsTab() {
             if (!unitForm.name.trim() || !unitForm.abbreviation.trim()) return;
             const newUnit = { id: Date.now(), name: unitForm.name.trim(), abbreviation: unitForm.abbreviation.trim(), active: true };
             saveUnits([...units, newUnit]);
-            crmCatalogApiService.saveUnit(newUnit).catch((e) => console.error('Failed to save unit to D1:', e));
+            crmCatalogApiService
+              .saveUnit(newUnit)
+              .then(() => broadcastCrmEvent('crm_products_updated'))
+              .catch((e) => console.error('Failed to save unit to D1:', e));
             setIsUnitModalOpen(false);
             showToast(`Unit "${unitForm.name}" created.`);
           }}
@@ -1988,7 +2031,10 @@ export function ProductsTab() {
             if (!brandForm.name.trim()) return;
             const newBrand = { id: Date.now(), name: brandForm.name.trim(), code: brandForm.code.trim(), active: true };
             saveBrands([...brands, newBrand]);
-            crmCatalogApiService.saveBrand(newBrand).catch((e) => console.error('Failed to save brand to D1:', e));
+            crmCatalogApiService
+              .saveBrand(newBrand)
+              .then(() => broadcastCrmEvent('crm_products_updated'))
+              .catch((e) => console.error('Failed to save brand to D1:', e));
             setIsBrandModalOpen(false);
             showToast(`Brand "${brandForm.name}" created.`);
           }}
@@ -2034,7 +2080,10 @@ export function ProductsTab() {
             if (!categoryForm.name.trim()) return;
             const newCat = { id: Date.now(), name: categoryForm.name.trim(), code: categoryForm.code.trim(), active: true };
             saveCategories([...categories, newCat]);
-            crmCatalogApiService.saveCategory(newCat).catch((e) => console.error('Failed to save category to D1:', e));
+            crmCatalogApiService
+              .saveCategory(newCat)
+              .then(() => broadcastCrmEvent('crm_products_updated'))
+              .catch((e) => console.error('Failed to save category to D1:', e));
             setIsCategoryModalOpen(false);
             showToast(`Category "${categoryForm.name}" created.`);
           }}

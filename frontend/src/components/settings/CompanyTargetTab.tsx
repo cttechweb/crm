@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { BarChart3, Calendar, Settings, ChevronDown, Edit, Trash2, CheckCircle2, X } from 'lucide-react';
 import { companyTargetApiService } from '@/services/settingsApiService';
+import { authMockService } from '@/services/authMockService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 export interface MonthlyCompanyTarget {
   id: string | number;
@@ -31,23 +33,29 @@ export function CompanyTargetTab() {
   const [openActionMenuId, setOpenActionMenuId] = useState<string | number | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    let isMounted = true;
-    async function loadCompanyTargets() {
-      try {
-        const serverTargets = await companyTargetApiService.getCompanyTargets();
-        if (isMounted) {
-          setTargetList(serverTargets);
-        }
-      } catch (e) {
-        console.warn('Failed to load company targets from API:', e);
-      }
+  const loadCompanyTargets = useCallback(async () => {
+    if (!authMockService.getCurrentUser()) {
+      setTargetList([]);
+      return;
     }
-    loadCompanyTargets();
-    return () => {
-      isMounted = false;
-    };
+    try {
+      const serverTargets = await companyTargetApiService.getCompanyTargets();
+      setTargetList(serverTargets);
+    } catch (e) {
+      console.warn('Failed to load company targets from API:', e);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadCompanyTargets();
+    const handleSync = () => void loadCompanyTargets();
+    window.addEventListener('crm_settings_updated', handleSync);
+    window.addEventListener('crm_auth_updated', handleSync);
+    return () => {
+      window.removeEventListener('crm_settings_updated', handleSync);
+      window.removeEventListener('crm_auth_updated', handleSync);
+    };
+  }, [loadCompanyTargets]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -96,6 +104,7 @@ export function CompanyTargetTab() {
           invoiceTarget: invoice,
           collectionTarget: collection,
         });
+        broadcastCrmEvent('crm_settings_updated');
       } catch (err: unknown) {
         console.warn('Could not sync update to server:', err);
       }
@@ -122,6 +131,7 @@ export function CompanyTargetTab() {
           collectionTarget: collection,
         });
         setTargetList((prev) => prev.map((item) => (item.id === tempId ? { ...item, id: created.id } : item)));
+        broadcastCrmEvent('crm_settings_updated');
       } catch (err: unknown) {
         console.warn('Could not sync new target to server:', err);
       }
@@ -152,6 +162,7 @@ export function CompanyTargetTab() {
 
     try {
       await companyTargetApiService.deleteCompanyTarget(id);
+      broadcastCrmEvent('crm_settings_updated');
     } catch (err: unknown) {
       console.warn('Could not sync delete to server:', err);
     }

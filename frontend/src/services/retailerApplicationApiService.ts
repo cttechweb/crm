@@ -158,8 +158,8 @@ export const retailerApplicationApiService = {
     const cleanId = encodeURIComponent(id.trim());
     const response = await apiClient.post<RetailerApplicationDetailApiResponse>(
       `/api/retailer-applications/${cleanId}/approve`,
+      { notes: notes?.trim() || null },
       {
-        body: { notes: notes?.trim() || null },
         requireAuth: true,
         timeoutMs: 15000,
       }
@@ -185,10 +185,10 @@ export const retailerApplicationApiService = {
     const response = await apiClient.post<RetailerApplicationDetailApiResponse>(
       `/api/retailer-applications/${cleanId}/reject`,
       {
-        body: {
-          reason: reason.trim(),
-          notes: notes?.trim() || null,
-        },
+        reason: reason.trim(),
+        notes: notes?.trim() || null,
+      },
+      {
         requireAuth: true,
         timeoutMs: 15000,
       }

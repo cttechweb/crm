@@ -11,6 +11,7 @@ import { authMockService, MockAuthUser } from '@/services/authMockService';
 import { workerApiService } from '@/services/workerApiService';
 import { taskApiService } from '@/services/taskApiService';
 import { appConfigApiService } from '@/services/extendedApiService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 const INITIAL_WORKER_TASKS: WorkerTask[] = [];
 const INITIAL_MATERIAL_REQUESTS: WorkerMaterialRequest[] = [];
@@ -29,6 +30,22 @@ let memAttendance: WorkerShiftAttendance = {
 };
 const memProfiles = new Map<string, WorkerProfileData>();
 let backendHydrated = false;
+
+export function resetWorkerMockCaches() {
+  memTasks = [];
+  memRequests = [];
+  memTimesheet = [];
+  memAttendance = {
+    isClockedIn: false,
+    clockInTime: '',
+    activeDurationSeconds: 0,
+    currentLocation: 'Downtown Dubai Depot & Field Unit',
+    todayDate: new Date().toLocaleDateString('en-GB'),
+    breakDurationMinutes: 0,
+  };
+  memProfiles.clear();
+  backendHydrated = false;
+}
 
 function mapBackendTaskToWorkerTask(t: any): WorkerTask {
   return {
@@ -77,6 +94,7 @@ function triggerWorkerHydration() {
     if (tsRes.status === 'fulfilled' && Array.isArray(tsRes.value)) {
       memTimesheet = tsRes.value as WorkerTimesheetEntry[];
     }
+    window.dispatchEvent(new Event('crm_worker_data_hydrated'));
   }).catch(() => {});
 }
 
@@ -126,7 +144,10 @@ export const workerMockService = {
     if (notes !== undefined) {
       memTasks[idx].technicianNotes = notes;
     }
-    taskApiService.updateTaskStatus(taskId, { status: newStatus as any, notes }).catch(() => {});
+    taskApiService
+      .updateTaskStatus(taskId, { status: newStatus as any, notes })
+      .then(() => broadcastCrmEvent('crm_tasks_updated'))
+      .catch(() => {});
     return memTasks[idx];
   },
 
@@ -187,7 +208,9 @@ export const workerMockService = {
       customerSignature: data.customerSignature,
       customerSignedBy: data.customerSignedBy,
       rating: data.rating,
-    }).catch(() => {});
+    })
+      .then(() => broadcastCrmEvent('crm_tasks_updated'))
+      .catch(() => {});
     return memTasks[idx];
   },
 
@@ -211,9 +234,9 @@ export const workerMockService = {
 
     memAttendance = updated;
     if (updated.isClockedIn) {
-      workerApiService.clockIn(current.currentLocation).catch(() => {});
+      workerApiService.clockIn(current.currentLocation).then(() => broadcastCrmEvent('crm_worker_updated')).catch(() => {});
     } else {
-      workerApiService.clockOut().catch(() => {});
+      workerApiService.clockOut().then(() => broadcastCrmEvent('crm_worker_updated')).catch(() => {});
     }
     return updated;
   },
@@ -234,7 +257,13 @@ export const workerMockService = {
     };
 
     memRequests = [newReq, ...memRequests];
-    workerApiService.createMaterialRequest(request).catch(() => {});
+    workerApiService
+      .createMaterialRequest(request)
+      .then(() => {
+        broadcastCrmEvent('crm_worker_updated');
+        broadcastCrmEvent('crm_msrf_updated');
+      })
+      .catch(() => {});
     return newReq;
   },
 
@@ -251,7 +280,10 @@ export const workerMockService = {
       ...entry,
     };
     memTimesheet = [newEntry, ...memTimesheet];
-    workerApiService.addTimesheetEntry(entry).catch(() => {});
+    workerApiService
+      .addTimesheetEntry(entry)
+      .then(() => broadcastCrmEvent('crm_worker_updated'))
+      .catch(() => {});
     return newEntry;
   },
 
@@ -302,7 +334,10 @@ export const workerMockService = {
     memProfiles.set(userId, defaultData);
     if (typeof window !== 'undefined') {
       appConfigApiService.getConfig<WorkerProfileData>(`cool_worker_profile_${userId}`).then((remote) => {
-        if (remote) memProfiles.set(userId, { ...defaultData, ...remote });
+        if (remote) {
+          memProfiles.set(userId, { ...defaultData, ...remote });
+          window.dispatchEvent(new Event('crm_worker_data_hydrated'));
+        }
       }).catch(() => {});
     }
     return defaultData;

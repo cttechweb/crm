@@ -119,24 +119,24 @@ export function mapBackendTaskToFrontend(row: BackendTaskRow): CrmTask {
     reviewedAt: row.reviewed_at || undefined,
     history: Array.isArray(row.history)
       ? row.history.map((h) => ({
-          id: h.id,
-          timestamp: h.created_at,
-          user: h.user_name,
-          userRole: h.user_role || 'Staff',
-          action: h.action,
-          note: h.note || undefined,
-          progress: h.progress || undefined,
-        }))
+        id: h.id,
+        timestamp: h.created_at,
+        user: h.user_name,
+        userRole: h.user_role || 'Staff',
+        action: h.action,
+        note: h.note || undefined,
+        progress: h.progress || undefined,
+      }))
       : [],
     comments: Array.isArray(row.comments)
       ? row.comments.map((c) => ({
-          id: c.id,
-          author: c.author_name,
-          role: c.author_role || 'Staff',
-          avatar: c.author_avatar || undefined,
-          text: c.comment_text,
-          timestamp: c.created_at,
-        }))
+        id: c.id,
+        author: c.author_name,
+        role: c.author_role || 'Staff',
+        avatar: c.author_avatar || undefined,
+        text: c.comment_text,
+        timestamp: c.created_at,
+      }))
       : [],
   };
 }
@@ -225,7 +225,7 @@ export const taskApiService = {
       success: boolean;
       task: BackendTaskRow;
       message?: string;
-    }>('/api/tasks', { body: payload });
+    }>('/api/tasks', payload);
 
     return {
       success: res.success,
@@ -263,7 +263,7 @@ export const taskApiService = {
       success: boolean;
       task: BackendTaskRow;
       message?: string;
-    }>(`/api/tasks/${encodeURIComponent(id)}`, { body: payload });
+    }>(`/api/tasks/${encodeURIComponent(id)}`, payload);
 
     return {
       success: res.success,
@@ -286,7 +286,7 @@ export const taskApiService = {
       success: boolean;
       task: BackendTaskRow;
       message?: string;
-    }>(`/api/tasks/${encodeURIComponent(id)}/status`, { body: data });
+    }>(`/api/tasks/${encodeURIComponent(id)}/status`, data);
 
     return {
       success: res.success,
@@ -300,7 +300,8 @@ export const taskApiService = {
       comment: any;
       message?: string;
     }>(`/api/tasks/${encodeURIComponent(id)}/comments`, {
-      body: { text, avatar: authorAvatar },
+      text,
+      avatar: authorAvatar,
     });
 
     return res;

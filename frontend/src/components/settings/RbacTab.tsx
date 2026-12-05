@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Save, CheckCircle, Loader2 } from 'lucide-react';
 import { rbacApiService } from '@/services/extendedApiService';
+import { authMockService } from '@/services/authMockService';
+import { broadcastCrmEvent } from '@/services/syncService';
 import type { PermissionRule } from '@/types/enterprise-crm';
 
 export function RbacTab() {
@@ -13,13 +15,29 @@ export function RbacTab() {
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  useEffect(() => {
+  const loadRules = useCallback(() => {
+    if (!authMockService.getCurrentUser()) {
+      setRules([]);
+      setLoading(false);
+      return;
+    }
     rbacApiService
       .getRules()
       .then((data) => setRules(data))
       .catch((err) => console.error('[RbacTab] Failed to load RBAC rules from D1:', err))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    loadRules();
+    const handleSync = () => loadRules();
+    window.addEventListener('crm_rbac_updated', handleSync);
+    window.addEventListener('crm_auth_updated', handleSync);
+    return () => {
+      window.removeEventListener('crm_rbac_updated', handleSync);
+      window.removeEventListener('crm_auth_updated', handleSync);
+    };
+  }, [loadRules]);
 
   const toggleRule = (
     moduleName: string,
@@ -35,6 +53,7 @@ export function RbacTab() {
       setSaving(true);
       const saved = await rbacApiService.saveRules(rules);
       setRules(saved);
+      broadcastCrmEvent('crm_rbac_updated');
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err) {

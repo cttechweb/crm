@@ -23,6 +23,7 @@ import {
   retailerApplicationApiService,
   type RetailerApplication,
 } from '@/services/retailerApplicationApiService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 interface RetailerApplicationDetailModalProps {
   isOpen: boolean;
@@ -57,7 +58,8 @@ export function RetailerApplicationDetailModal({
       const updated = await retailerApplicationApiService.approveApplication(application.id);
       setCurrentApp(updated);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('crm_retailer_app_updated'));
+        broadcastCrmEvent('crm_retailer_app_updated');
+        broadcastCrmEvent('crm_customers_updated');
       }
       onStatusChange?.(updated);
     } catch (err: unknown) {
@@ -79,7 +81,7 @@ export function RetailerApplicationDetailModal({
       setCurrentApp(updated);
       setIsRejectDialogOpen(false);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('crm_retailer_app_updated'));
+        broadcastCrmEvent('crm_retailer_app_updated');
       }
       onStatusChange?.(updated);
     } catch (err: unknown) {

@@ -49,6 +49,7 @@ import {
 } from '@/services/firebaseAuthService';
 import { userApiService, CrmRole, CrmBackendUser } from '@/services/userApiService';
 import { appConfigApiService } from '@/services/extendedApiService';
+import { broadcastCrmEvent } from '@/services/syncService';
 import { ApiError } from '@/lib/apiClient';
 import { auth } from '@/firebase/config';
 
@@ -731,6 +732,11 @@ export function UsersTab({
    * Supports silent background polling without interrupting active UI filters, forms, or pagination.
    */
   const fetchAndMergeServerUsers = async (isSilentBackground = false) => {
+    if (!authMockService.getCurrentUser()) {
+      setCezconUsersList([]);
+      setIsLoadingUsers(false);
+      return;
+    }
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
 
@@ -792,10 +798,17 @@ export function UsersTab({
     const handleLocalUpdate = () => {
       fetchAndMergeServerUsers(true);
     };
+    const handleAuthUpdate = () => {
+      if (!authMockService.getCurrentUser()) {
+        setCezconUsersList([]);
+        return;
+      }
+      fetchAndMergeServerUsers(true);
+    };
 
     // Auto-poll the authorized user-list API every 15 seconds to sync changes across laptops
     const pollInterval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'hidden' && authMockService.getCurrentUser()) {
         fetchAndMergeServerUsers(true);
       }
     }, 15000);
@@ -818,6 +831,7 @@ export function UsersTab({
     window.addEventListener('focus', handleFocus);
     window.addEventListener('crm_users_updated', handleLocalUpdate);
     window.addEventListener('crm_admins_updated', handleLocalUpdate);
+    window.addEventListener('crm_auth_updated', handleAuthUpdate);
 
     return () => {
       clearInterval(pollInterval);
@@ -827,6 +841,7 @@ export function UsersTab({
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('crm_users_updated', handleLocalUpdate);
       window.removeEventListener('crm_admins_updated', handleLocalUpdate);
+      window.removeEventListener('crm_auth_updated', handleAuthUpdate);
     };
   }, [isEmployeeSession]);
 
@@ -1567,9 +1582,9 @@ export function UsersTab({
           });
         }
 
-        window.dispatchEvent(new Event('crm_users_updated'));
-        window.dispatchEvent(new Event('crm_team_updated'));
-        window.dispatchEvent(new Event('crm_data_updated'));
+        broadcastCrmEvent('crm_users_updated');
+        broadcastCrmEvent('crm_team_updated');
+        broadcastCrmEvent('crm_data_updated');
         window.dispatchEvent(new Event('storage'));
       } catch (err) {
         console.error(err);
@@ -1678,9 +1693,9 @@ export function UsersTab({
         ),
       ];
       setCezconUsersList(updated);
-      window.dispatchEvent(new Event('crm_users_updated'));
-      window.dispatchEvent(new Event('crm_team_updated'));
-      window.dispatchEvent(new Event('crm_data_updated'));
+      broadcastCrmEvent('crm_users_updated');
+      broadcastCrmEvent('crm_team_updated');
+      broadcastCrmEvent('crm_data_updated');
 
       addUser({
         name: userFormData.name.trim(),
@@ -1798,9 +1813,9 @@ export function UsersTab({
         (u.username ? u.username.toLowerCase() !== targetUsername : true)
     );
     setCezconUsersList(updated);
-    window.dispatchEvent(new Event('crm_users_updated'));
-    window.dispatchEvent(new Event('crm_team_updated'));
-    window.dispatchEvent(new Event('crm_data_updated'));
+    broadcastCrmEvent('crm_users_updated');
+    broadcastCrmEvent('crm_team_updated');
+    broadcastCrmEvent('crm_data_updated');
     setUserToDelete(null);
     setIsDeleteUserModalOpen(false);
     fetchAndMergeServerUsers();

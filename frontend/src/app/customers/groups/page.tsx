@@ -28,6 +28,8 @@ import { BackButton } from '@/components/ui/BackButton';
 import { cn } from '@/lib/utils';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 import { customerGroupApiService, type CustomerGroupItem } from '@/services/extendedApiService';
+import { authMockService } from '@/services/authMockService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 const INITIAL_GROUPS: CustomerGroupItem[] = [];
 
@@ -37,12 +39,27 @@ function CustomerGroupsContent() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  React.useEffect(() => {
+  const loadGroups = React.useCallback(() => {
+    if (!authMockService.getCurrentUser()) {
+      setGroups([]);
+      return;
+    }
     customerGroupApiService
       .getGroups()
       .then((list) => setGroups(list))
       .catch((e) => console.error('[CustomerGroups] Failed to load groups from D1:', e));
   }, []);
+
+  React.useEffect(() => {
+    loadGroups();
+    const handleSync = () => loadGroups();
+    window.addEventListener('crm_customer_groups_updated', handleSync);
+    window.addEventListener('crm_auth_updated', handleSync);
+    return () => {
+      window.removeEventListener('crm_customer_groups_updated', handleSync);
+      window.removeEventListener('crm_auth_updated', handleSync);
+    };
+  }, [loadGroups]);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -90,6 +107,7 @@ function CustomerGroupsContent() {
         discountRate: 10,
         priorityTier: 'Gold',
       });
+      broadcastCrmEvent('crm_customer_groups_updated');
       showToast(`Customer Group "${created.name}" saved to database!`);
     } catch (err) {
       console.error('[CustomerGroups] Create failed:', err);
@@ -98,12 +116,15 @@ function CustomerGroupsContent() {
   };
 
   const deleteGroup = async (id: string) => {
+    const prevGroups = groups;
     setGroups((prev) => prev.filter((g) => g.id !== id));
     try {
       await customerGroupApiService.deleteGroup(id);
+      broadcastCrmEvent('crm_customer_groups_updated');
       showToast('Customer group deleted from database');
     } catch (err) {
       console.error('[CustomerGroups] Delete failed:', err);
+      setGroups(prevGroups);
       showToast('Failed to delete group from database');
     }
   };

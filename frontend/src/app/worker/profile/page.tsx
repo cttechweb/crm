@@ -39,20 +39,31 @@ export default function WorkerProfilePage() {
   const [saveSuccess, setSaveSuccess] = useState(false);
 
   useEffect(() => {
-    const user = authMockService.getCurrentUser();
-    if (user) {
-      setCurrentUser(user);
-    }
-    const prof = workerMockService.getProfile(user);
-    setProfile(prof);
-    setEditForm({
-      phone: prof.phone || '+971 50 123 4567',
-      assignedVehicle: prof.assignedVehicle || 'Toyota HiAce Service Van #07 (DXB 48291)',
-      driverLicenseNumber: prof.driverLicenseNumber || 'UAE-DXB-994821',
-      emergencyContactName: prof.emergencyContact?.name || 'Emergency Contact',
-      emergencyContactRelation: prof.emergencyContact?.relationship || 'Family Member',
-      emergencyContactPhone: prof.emergencyContact?.phone || '+971 50 987 6543',
-    });
+    const syncProfile = () => {
+      const user = authMockService.getCurrentUser();
+      setCurrentUser(user || null);
+      if (user) {
+        const prof = workerMockService.getProfile(user);
+        setProfile(prof);
+        setEditForm({
+          phone: prof.phone || '+971 50 123 4567',
+          assignedVehicle: prof.assignedVehicle || 'Toyota HiAce Service Van #07 (DXB 48291)',
+          driverLicenseNumber: prof.driverLicenseNumber || 'UAE-DXB-994821',
+          emergencyContactName: prof.emergencyContact?.name || 'Emergency Contact',
+          emergencyContactRelation: prof.emergencyContact?.relationship || 'Family Member',
+          emergencyContactPhone: prof.emergencyContact?.phone || '+971 50 987 6543',
+        });
+      } else {
+        setProfile(null);
+      }
+    };
+    syncProfile();
+    window.addEventListener('crm_worker_data_hydrated', syncProfile);
+    window.addEventListener('crm_auth_updated', syncProfile);
+    return () => {
+      window.removeEventListener('crm_worker_data_hydrated', syncProfile);
+      window.removeEventListener('crm_auth_updated', syncProfile);
+    };
   }, []);
 
   const handleOpenEdit = () => {

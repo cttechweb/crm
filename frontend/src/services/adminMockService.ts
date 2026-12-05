@@ -75,6 +75,11 @@ const STORAGE_KEY = 'crm_admin_accounts_list';
 let memAdmins: AdminAccount[] = [...INITIAL_ADMINS];
 let memAdminsLoaded = false;
 
+export function resetAdminMockCache() {
+  memAdmins = [...INITIAL_ADMINS];
+  memAdminsLoaded = false;
+}
+
 async function fetchStoredAdmins(): Promise<AdminAccount[]> {
   if (typeof window === 'undefined') return INITIAL_ADMINS;
   try {

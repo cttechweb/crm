@@ -26,6 +26,8 @@ import {
   RetailerApplication,
 } from '@/services/retailerApplicationApiService';
 import { RetailerApplicationDetailModal } from '@/components/customers/RetailerApplicationDetailModal';
+import { authMockService } from '@/services/authMockService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 type FilterStatus = 'all' | 'pending' | 'under_review' | 'approved' | 'rejected';
 
@@ -65,6 +67,13 @@ function RetailerApplicationsContent() {
   });
 
   const fetchApplications = useCallback(async () => {
+    if (!authMockService.getCurrentUser()) {
+      setApplications([]);
+      setSelectedApplication(null);
+      setTotalRecords(0);
+      setLoading(false);
+      return;
+    }
     try {
       const res = await retailerApplicationApiService.getApplications({
         status: activeStatus,
@@ -103,6 +112,18 @@ function RetailerApplicationsContent() {
     void fetchApplications();
   }, [fetchApplications]);
 
+  useEffect(() => {
+    const handleSync = () => {
+      void fetchApplications();
+    };
+    window.addEventListener('crm_retailer_app_updated', handleSync);
+    window.addEventListener('crm_auth_updated', handleSync);
+    return () => {
+      window.removeEventListener('crm_retailer_app_updated', handleSync);
+      window.removeEventListener('crm_auth_updated', handleSync);
+    };
+  }, [fetchApplications]);
+
   const handleStatusChange = (status: FilterStatus) => {
     setActiveStatus(status);
     setPage(1);
@@ -134,7 +155,7 @@ function RetailerApplicationsContent() {
       setIsDeleteModalOpen(false);
       setAppToDelete(null);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('crm_retailer_app_updated'));
+        broadcastCrmEvent('crm_retailer_app_updated');
       }
       void fetchApplications();
     } catch (err: unknown) {

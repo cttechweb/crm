@@ -42,6 +42,7 @@ import { chatApp } from './chat.ts';
 import { ChatRoom } from './chatDurableObject.ts';
 import { eventsApp } from './events.ts';
 import { retailerApplicationsApp } from './retailerApplications.ts';
+import { syncApp, bumpSyncDomainsForPath } from './sync.ts';
 import {
   campaignsApp,
   customerGroupsApp,
@@ -84,6 +85,25 @@ app.use('*', async (c, next) => {
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   })(c, next);
+});
+
+// 1b. Enforce no-store caching on all API responses and bump sync versions on successful 2xx writes
+app.use('/api/*', async (c, next) => {
+  await next();
+  c.header('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  c.header('Pragma', 'no-cache');
+  c.header('Expires', '0');
+
+  const method = c.req.method.toUpperCase();
+  if (
+    c.env?.DB &&
+    (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
+    c.res &&
+    c.res.status >= 200 &&
+    c.res.status < 300
+  ) {
+    await bumpSyncDomainsForPath(c.env.DB, c.req.path);
+  }
 });
 
 // 2. Public Health Check Endpoint
@@ -452,6 +472,9 @@ app.route('/api/customer-groups', customerGroupsApp);
 app.route('/api/rbac', rbacApp);
 app.route('/api/crm-catalog', crmCatalogApp);
 app.route('/api/app-configs', appConfigsApp);
+
+// 18. Lightweight Cross-User Real-Time Sync State Feed
+app.route('/api/sync', syncApp);
 
 // Global 404 handler
 app.notFound((c) => {

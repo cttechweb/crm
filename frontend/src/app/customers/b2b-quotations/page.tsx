@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import {
   FileText,
@@ -18,6 +18,8 @@ import {
 import { BackButton } from '@/components/ui/BackButton';
 import { quotationApiService, Quotation } from '@/services/quotationApiService';
 import { ExecutiveQuotationDetailModal } from '@/components/sales/ExecutiveQuotationDetailModal';
+import { authMockService } from '@/services/authMockService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 type FilterStatus = 'all' | 'Pending CEO Approval' | 'Approved' | 'Rejected';
 
@@ -41,51 +43,53 @@ function B2BQuotationsContent() {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
-  useEffect(() => {
-    let isMounted = true;
-    quotationApiService
-      .getQuotations({
+  const fetchQuotations = useCallback(async (showSpinner = false) => {
+    if (!authMockService.getCurrentUser()) {
+      setQuotations([]);
+      setSelectedQuotation(null);
+      setLoading(false);
+      return;
+    }
+    if (showSpinner) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const data = await quotationApiService.getQuotations({
         status: activeStatus === 'all' ? undefined : activeStatus,
         search: searchQuery,
         page,
         limit: pageSize,
-      })
-      .then((data) => {
-        if (isMounted) {
-          setQuotations(data.quotations);
-          setLoading(false);
-        }
-      })
-      .catch((err: unknown) => {
-        if (isMounted) {
-          setError(err instanceof Error ? err.message : 'Failed to load quotations');
-          setLoading(false);
-        }
       });
-
-    return () => {
-      isMounted = false;
-    };
+      setQuotations(data.quotations);
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load quotations');
+    } finally {
+      setLoading(false);
+    }
   }, [activeStatus, searchQuery, page]);
 
+  useEffect(() => {
+    void fetchQuotations(false);
+  }, [fetchQuotations]);
+
+  useEffect(() => {
+    const handleSync = () => {
+      void fetchQuotations(false);
+    };
+    window.addEventListener('crm_quotation_updated', handleSync);
+    window.addEventListener('crm_quotations_updated', handleSync);
+    window.addEventListener('crm_auth_updated', handleSync);
+    return () => {
+      window.removeEventListener('crm_quotation_updated', handleSync);
+      window.removeEventListener('crm_quotations_updated', handleSync);
+      window.removeEventListener('crm_auth_updated', handleSync);
+    };
+  }, [fetchQuotations]);
+
   const handleRefresh = () => {
-    setLoading(true);
-    setError(null);
-    quotationApiService
-      .getQuotations({
-        status: activeStatus === 'all' ? undefined : activeStatus,
-        search: searchQuery,
-        page,
-        limit: pageSize,
-      })
-      .then((data) => {
-        setQuotations(data.quotations);
-        setLoading(false);
-      })
-      .catch((err: unknown) => {
-        setError(err instanceof Error ? err.message : 'Failed to load quotations');
-        setLoading(false);
-      });
+    void fetchQuotations(true);
   };
 
   const handleOpenDetail = (q: Quotation) => {
@@ -112,7 +116,8 @@ function B2BQuotationsContent() {
       setIsDeleteModalOpen(false);
       setQuoteToDelete(null);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('crm_quotation_updated'));
+        broadcastCrmEvent('crm_quotation_updated');
+        broadcastCrmEvent('crm_quotations_updated');
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to delete quotation';

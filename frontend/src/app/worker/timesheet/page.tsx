@@ -40,11 +40,26 @@ export default function WorkerTimesheetPage() {
   const [workSummary, setWorkSummary] = useState('');
 
   useEffect(() => {
-    const user = authMockService.getCurrentUser();
-    if (user) setCurrentUser(user);
-
-    setTimesheet(workerMockService.getTimesheet());
-    setAttendance(workerMockService.getAttendance());
+    const syncWorkerState = () => {
+      const user = authMockService.getCurrentUser();
+      setCurrentUser(user || null);
+      if (user) {
+        setTimesheet([...workerMockService.getTimesheet()]);
+        setAttendance({ ...workerMockService.getAttendance() });
+      } else {
+        setTimesheet([]);
+        setAttendance(null);
+      }
+    };
+    syncWorkerState();
+    window.addEventListener('crm_worker_data_hydrated', syncWorkerState);
+    window.addEventListener('crm_worker_updated', syncWorkerState);
+    window.addEventListener('crm_auth_updated', syncWorkerState);
+    return () => {
+      window.removeEventListener('crm_worker_data_hydrated', syncWorkerState);
+      window.removeEventListener('crm_worker_updated', syncWorkerState);
+      window.removeEventListener('crm_auth_updated', syncWorkerState);
+    };
   }, []);
 
   const handleToggleClock = () => {

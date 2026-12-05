@@ -26,14 +26,14 @@ export const campaignApiService = {
   },
 
   async createCampaign(data: Partial<CrmCampaign>): Promise<CrmCampaign> {
-    const res = await apiClient.post<{ success: boolean; campaign: CrmCampaign }>('/api/campaigns', { body: data });
+    const res = await apiClient.post<{ success: boolean; campaign: CrmCampaign }>('/api/campaigns', data);
     return res.campaign;
   },
 
   async updateCampaign(id: string, data: Partial<CrmCampaign>): Promise<CrmCampaign> {
     const res = await apiClient.put<{ success: boolean; campaign: CrmCampaign }>(
       `/api/campaigns/${encodeURIComponent(id)}`,
-      { body: data }
+      data
     );
     return res.campaign;
   },
@@ -58,9 +58,7 @@ export const customerGroupApiService = {
   },
 
   async createGroup(data: Partial<CustomerGroupItem>): Promise<CustomerGroupItem> {
-    const res = await apiClient.post<{ success: boolean; group: CustomerGroupItem }>('/api/customer-groups', {
-      body: data,
-    });
+    const res = await apiClient.post<{ success: boolean; group: CustomerGroupItem }>('/api/customer-groups', data);
     return res.group;
   },
 
@@ -76,9 +74,7 @@ export const rbacApiService = {
   },
 
   async saveRules(rules: PermissionRule[]): Promise<PermissionRule[]> {
-    const res = await apiClient.put<{ success: boolean; rules: PermissionRule[] }>('/api/rbac', {
-      body: { rules },
-    });
+    const res = await apiClient.put<{ success: boolean; rules: PermissionRule[] }>('/api/rbac', { rules });
     return res.rules || [];
   },
 };
@@ -89,9 +85,7 @@ export const crmCatalogApiService = {
     return res.units || [];
   },
   async saveUnit(unit: Partial<ProductUnitItem>): Promise<ProductUnitItem> {
-    const res = await apiClient.post<{ success: boolean; unit: ProductUnitItem }>('/api/crm-catalog/units', {
-      body: unit,
-    });
+    const res = await apiClient.post<{ success: boolean; unit: ProductUnitItem }>('/api/crm-catalog/units', unit);
     return res.unit;
   },
   async deleteUnit(id: string | number): Promise<void> {
@@ -103,9 +97,7 @@ export const crmCatalogApiService = {
     return res.brands || [];
   },
   async saveBrand(brand: Partial<ProductBrandItem>): Promise<ProductBrandItem> {
-    const res = await apiClient.post<{ success: boolean; brand: ProductBrandItem }>('/api/crm-catalog/brands', {
-      body: brand,
-    });
+    const res = await apiClient.post<{ success: boolean; brand: ProductBrandItem }>('/api/crm-catalog/brands', brand);
     return res.brand;
   },
   async deleteBrand(id: string | number): Promise<void> {
@@ -121,7 +113,7 @@ export const crmCatalogApiService = {
   async saveCategory(category: Partial<ProductCategoryItem>): Promise<ProductCategoryItem> {
     const res = await apiClient.post<{ success: boolean; category: ProductCategoryItem }>(
       '/api/crm-catalog/categories',
-      { body: category }
+      category
     );
     return res.category;
   },
@@ -134,7 +126,7 @@ export const crmCatalogApiService = {
     return res.products || [];
   },
   async saveProduct(product: Partial<ProductSettingItem>): Promise<void> {
-    await apiClient.post('/api/crm-catalog/products', { body: product });
+    await apiClient.post('/api/crm-catalog/products', product);
   },
   async deleteProduct(id: string | number): Promise<void> {
     await apiClient.delete(`/api/crm-catalog/products/${encodeURIComponent(String(id))}`);
@@ -154,8 +146,6 @@ export const appConfigApiService = {
   },
 
   async setConfig<T = unknown>(key: string, value: T, category: string = 'app_config'): Promise<void> {
-    await apiClient.put(`/api/app-configs/${encodeURIComponent(key)}`, {
-      body: { value, category },
-    });
+    await apiClient.put(`/api/app-configs/${encodeURIComponent(key)}`, { value, category });
   },
 };

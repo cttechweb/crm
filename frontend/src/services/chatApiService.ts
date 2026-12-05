@@ -430,4 +430,16 @@ export const chatApiService = {
       } catch {}
     }
   },
+
+  resetSessionCache() {
+    inMemoryColleagues = [];
+    inMemoryMessages.clear();
+    if (activeChatSocket) {
+      try {
+        activeChatSocket.onclose = null;
+        activeChatSocket.close();
+      } catch {}
+      activeChatSocket = null;
+    }
+  },
 };

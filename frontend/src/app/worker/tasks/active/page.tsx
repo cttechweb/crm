@@ -48,13 +48,26 @@ export default function WorkerActiveJobPage() {
   const [isCompletedSuccess, setIsCompletedSuccess] = useState(false);
 
   useEffect(() => {
-    const tasks = workerMockService.getTasks();
-    const active = tasks.find((t) => t.status === 'In Progress') || tasks[0];
-    if (active) {
-      setTask(active);
-      setNotes(active.technicianNotes || '');
-      setCustomerName(active.clientName || '');
-    }
+    const syncActiveTask = () => {
+      const tasks = workerMockService.getTasks();
+      const active = tasks.find((t) => t.status === 'In Progress') || tasks[0] || null;
+      if (active) {
+        setTask({ ...active });
+        setNotes(active.technicianNotes || '');
+        setCustomerName(active.clientName || '');
+      } else {
+        setTask(null);
+      }
+    };
+    syncActiveTask();
+    window.addEventListener('crm_worker_data_hydrated', syncActiveTask);
+    window.addEventListener('crm_tasks_updated', syncActiveTask);
+    window.addEventListener('crm_auth_updated', syncActiveTask);
+    return () => {
+      window.removeEventListener('crm_worker_data_hydrated', syncActiveTask);
+      window.removeEventListener('crm_tasks_updated', syncActiveTask);
+      window.removeEventListener('crm_auth_updated', syncActiveTask);
+    };
   }, []);
 
   // Timer Tick

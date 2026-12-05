@@ -40,7 +40,20 @@ function WorkerMaterialsContent() {
   const [notes, setNotes] = useState('');
 
   useEffect(() => {
-    setRequests(workerMockService.getMaterialRequests());
+    const syncRequests = () => {
+      setRequests([...workerMockService.getMaterialRequests()]);
+    };
+    syncRequests();
+    window.addEventListener('crm_worker_data_hydrated', syncRequests);
+    window.addEventListener('crm_worker_updated', syncRequests);
+    window.addEventListener('crm_msrf_updated', syncRequests);
+    window.addEventListener('crm_auth_updated', syncRequests);
+    return () => {
+      window.removeEventListener('crm_worker_data_hydrated', syncRequests);
+      window.removeEventListener('crm_worker_updated', syncRequests);
+      window.removeEventListener('crm_msrf_updated', syncRequests);
+      window.removeEventListener('crm_auth_updated', syncRequests);
+    };
   }, []);
 
   const handleCreateRequest = (e: React.FormEvent) => {

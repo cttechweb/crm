@@ -77,6 +77,7 @@ import { SupplierReconciliationView } from '@/components/purchase/SupplierReconc
 import { SupplierDetailView, SupplierExtraMeta } from '@/components/purchase/SupplierDetailView';
 import { LegacyMigrationView } from '@/components/purchase/LegacyMigrationView';
 import { notificationService } from '@/services/notificationService';
+import { broadcastCrmEvent } from '@/services/syncService';
 import { dispatchProcurementPopup } from '@/components/purchase/ProcurementNotificationToast';
 import { CezconDateInput } from '@/components/ui/CezconDateInput';
 import { cn } from '@/lib/utils';
@@ -443,12 +444,18 @@ function PurchasePageInner() {
     fetchLiveSuppliers();
 
     const handleSuppliersUpdated = () => {
+      if (!authMockService.getCurrentUser()) {
+        setSuppliersList([]);
+        return;
+      }
       fetchLiveSuppliers();
     };
 
     window.addEventListener('crm_suppliers_updated', handleSuppliersUpdated);
+    window.addEventListener('crm_auth_updated', handleSuppliersUpdated);
     return () => {
       window.removeEventListener('crm_suppliers_updated', handleSuppliersUpdated);
+      window.removeEventListener('crm_auth_updated', handleSuppliersUpdated);
       window.removeEventListener('storage', handleSuppliersUpdated);
     };
   }, []);
@@ -1309,13 +1316,21 @@ function PurchasePageInner() {
 
   useEffect(() => {
     loadLiveMsrfs();
-    const handleMsrfSync = () => loadLiveMsrfs();
+    const handleMsrfSync = () => {
+      if (!authMockService.getCurrentUser()) {
+        setLiveMsrfs([]);
+        return;
+      }
+      loadLiveMsrfs();
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener('crm_msrf_updated', handleMsrfSync);
+      window.addEventListener('crm_auth_updated', handleMsrfSync);
     }
     return () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('crm_msrf_updated', handleMsrfSync);
+        window.removeEventListener('crm_auth_updated', handleMsrfSync);
       }
     };
   }, [loadLiveMsrfs]);
@@ -1699,7 +1714,11 @@ function PurchasePageInner() {
 
   const [stockInList, setStockInList] = useState<any[]>([]);
 
-  useEffect(() => {
+  const fetchStockInRecords = useCallback(() => {
+    if (!authMockService.getCurrentUser()) {
+      setStockInList([]);
+      return;
+    }
     stockInApiService
       .getStockInRecords()
       .then((res) => {
@@ -1724,6 +1743,21 @@ function PurchasePageInner() {
       })
       .catch(() => { });
   }, []);
+
+  useEffect(() => {
+    fetchStockInRecords();
+    const handleStockInSync = () => fetchStockInRecords();
+    window.addEventListener('crm_purchase_orders_updated', handleStockInSync);
+    window.addEventListener('crm_stocks_updated', handleStockInSync);
+    window.addEventListener('crm_refresh_inventory_now', handleStockInSync);
+    window.addEventListener('crm_auth_updated', handleStockInSync);
+    return () => {
+      window.removeEventListener('crm_purchase_orders_updated', handleStockInSync);
+      window.removeEventListener('crm_stocks_updated', handleStockInSync);
+      window.removeEventListener('crm_refresh_inventory_now', handleStockInSync);
+      window.removeEventListener('crm_auth_updated', handleStockInSync);
+    };
+  }, [fetchStockInRecords]);
 
   const resetStockInForm = () => {
     setEditingStockInId(null);
@@ -2385,6 +2419,23 @@ function PurchasePageInner() {
   useEffect(() => {
     fetchLiveInvoices();
     fetchLivePayments();
+    const handleProcurementLedgerSync = () => {
+      if (!authMockService.getCurrentUser()) {
+        setPurchaseInvoicesList([]);
+        setLivePaymentsList([]);
+        return;
+      }
+      fetchLiveInvoices();
+      fetchLivePayments();
+    };
+    window.addEventListener('crm_purchase_orders_updated', handleProcurementLedgerSync);
+    window.addEventListener('crm_suppliers_updated', handleProcurementLedgerSync);
+    window.addEventListener('crm_auth_updated', handleProcurementLedgerSync);
+    return () => {
+      window.removeEventListener('crm_purchase_orders_updated', handleProcurementLedgerSync);
+      window.removeEventListener('crm_suppliers_updated', handleProcurementLedgerSync);
+      window.removeEventListener('crm_auth_updated', handleProcurementLedgerSync);
+    };
   }, [fetchLiveInvoices, fetchLivePayments]);
 
   const filteredPurchasePayments = useMemo(() => {
@@ -3489,17 +3540,29 @@ function PurchasePageInner() {
     fetchLiveInventory();
 
     const handleProductsUpdated = () => {
+      if (!authMockService.getCurrentUser()) {
+        setStockItems([]);
+        return;
+      }
       fetchLiveInventory();
     };
 
     window.addEventListener('crm_refresh_inventory_now', handleProductsUpdated);
+    window.addEventListener('crm_stocks_updated', handleProductsUpdated);
+    window.addEventListener('crm_auth_updated', handleProductsUpdated);
     return () => {
       window.removeEventListener('crm_refresh_inventory_now', handleProductsUpdated);
+      window.removeEventListener('crm_stocks_updated', handleProductsUpdated);
+      window.removeEventListener('crm_auth_updated', handleProductsUpdated);
     };
   }, []);
 
   useEffect(() => {
     const syncPOs = () => {
+      if (!authMockService.getCurrentUser()) {
+        setPurchaseOrders([]);
+        return;
+      }
       purchaseOrderApiService
         .getPurchaseOrders({ limit: 100 })
         .then((res) => {
@@ -3514,12 +3577,12 @@ function PurchasePageInner() {
 
     // Multi-Device Cross-User Real-Time Sync Polling (4-second live pulse)
     const pollInterval = setInterval(() => {
+      if (!authMockService.getCurrentUser()) return;
       purchaseOrderApiService
         .getPurchaseOrders({ limit: 100 })
         .then((res) => {
           if (res && res.success && Array.isArray(res.orders)) {
             setPurchaseOrders((prev) => {
-              const serverMap = new Map(res.orders.map((o: any) => [o.poNumber || o.id, o]));
               res.orders.forEach((serverPo: any) => {
                 const localPo = prev.find((p) => (p.poNumber || p.id) === (serverPo.poNumber || serverPo.id));
                 if (localPo && serverPo.approval === 'Approved' && localPo.approval !== 'Approved') {
@@ -3545,9 +3608,11 @@ function PurchasePageInner() {
     }, 4000);
 
     window.addEventListener('crm_purchase_orders_updated', syncPOs);
+    window.addEventListener('crm_auth_updated', syncPOs);
     return () => {
       clearInterval(pollInterval);
       window.removeEventListener('crm_purchase_orders_updated', syncPOs);
+      window.removeEventListener('crm_auth_updated', syncPOs);
     };
   }, []);
 

@@ -20,6 +20,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { Quotation, quotationApiService } from '@/services/quotationApiService';
+import { broadcastCrmEvent } from '@/services/syncService';
 
 interface ExecutiveQuotationDetailModalProps {
   isOpen: boolean;
@@ -69,6 +70,8 @@ export function ExecutiveQuotationDetailModal({
       });
 
       setActionSuccess(`Quotation ${updated.quotation_number} has been officially approved.`);
+      broadcastCrmEvent('crm_quotation_updated');
+      broadcastCrmEvent('crm_quotations_updated');
       if (onStatusUpdated) onStatusUpdated(updated);
       setTimeout(() => {
         onClose();
@@ -91,6 +94,8 @@ export function ExecutiveQuotationDetailModal({
       });
 
       setActionSuccess(`Quotation ${updated.quotation_number} has been declined.`);
+      broadcastCrmEvent('crm_quotation_updated');
+      broadcastCrmEvent('crm_quotations_updated');
       if (onStatusUpdated) onStatusUpdated(updated);
       setTimeout(() => {
         onClose();
@@ -112,6 +117,8 @@ export function ExecutiveQuotationDetailModal({
     setActionError(null);
     try {
       await quotationApiService.deleteQuotation(quotation.id);
+      broadcastCrmEvent('crm_quotation_updated');
+      broadcastCrmEvent('crm_quotations_updated');
       if (onDeleted) onDeleted(quotation.id);
       onClose();
     } catch (err: unknown) {

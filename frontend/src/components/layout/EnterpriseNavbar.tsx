@@ -232,6 +232,10 @@ export function EnterpriseNavbar() {
   useEffect(() => {
     let mounted = true;
     const fetchPendingApplications = async () => {
+      if (!authMockService.getCurrentUser()) {
+        if (mounted) setPendingRetailerAppsCount(0);
+        return;
+      }
       try {
         const res = await retailerApplicationApiService.getApplications({
           status: 'pending',
@@ -252,11 +256,13 @@ export function EnterpriseNavbar() {
       void fetchPendingApplications();
     };
     window.addEventListener('crm_retailer_app_updated', handleAppUpdated);
+    window.addEventListener('crm_auth_updated', handleAppUpdated);
 
     return () => {
       mounted = false;
       clearInterval(interval);
       window.removeEventListener('crm_retailer_app_updated', handleAppUpdated);
+      window.removeEventListener('crm_auth_updated', handleAppUpdated);
     };
   }, []);
 
@@ -264,6 +270,10 @@ export function EnterpriseNavbar() {
   useEffect(() => {
     let mounted = true;
     const fetchPendingQuotations = async () => {
+      if (!authMockService.getCurrentUser()) {
+        if (mounted) setPendingQuotationsCount(0);
+        return;
+      }
       try {
         const res = await quotationApiService.getQuotations({ limit: 100 });
         if (mounted && res && Array.isArray(res.quotations)) {
@@ -284,29 +294,35 @@ export function EnterpriseNavbar() {
       void fetchPendingQuotations();
     };
     window.addEventListener('crm_quotation_updated', handleQuoteUpdated);
+    window.addEventListener('crm_quotations_updated', handleQuoteUpdated);
+    window.addEventListener('crm_auth_updated', handleQuoteUpdated);
 
     return () => {
       mounted = false;
       clearInterval(interval);
       window.removeEventListener('crm_quotation_updated', handleQuoteUpdated);
+      window.removeEventListener('crm_quotations_updated', handleQuoteUpdated);
+      window.removeEventListener('crm_auth_updated', handleQuoteUpdated);
     };
   }, []);
 
   useEffect(() => {
     const syncUser = () => {
       const user = authMockService.getCurrentUser();
-      if (user) {
-        setCurrentUser(user);
-        if (user.role) {
-          setUserRole(user.role.toLowerCase());
-        }
+      setCurrentUser(user || null);
+      if (user?.role) {
+        setUserRole(user.role.toLowerCase());
+      } else {
+        setUserRole('super_admin');
       }
     };
     syncUser();
     const unsub = authMockService.onAuthStateChanged((u) => {
-      if (u) {
-        setCurrentUser(u);
-        if (u.role) setUserRole(u.role.toLowerCase());
+      setCurrentUser(u || null);
+      if (u?.role) {
+        setUserRole(u.role.toLowerCase());
+      } else {
+        setUserRole('super_admin');
       }
     });
     window.addEventListener('storage', syncUser);

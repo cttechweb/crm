@@ -9,9 +9,22 @@ import {
 import { apiClient, ApiError } from '@/lib/apiClient';
 import { appConfigApiService } from '@/services/extendedApiService';
 import { userApiService } from '@/services/userApiService';
+import { chatApiService } from '@/services/chatApiService';
+import { resetWorkerMockCaches } from '@/services/workerMockService';
+import { resetAdminMockCache } from '@/services/adminMockService';
 
 let cachedD1Admins: any[] = [];
 let cachedD1Users: any[] = [];
+
+function persistAuthSession(sessionData: Record<string, any>) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+    window.dispatchEvent(new Event('crm_auth_updated'));
+  } catch (err) {
+    console.error('Session storage error:', err);
+  }
+}
 
 async function hydrateAuthDirectoryCaches(): Promise<{ admins: any[]; users: any[] }> {
   try {
@@ -1890,7 +1903,7 @@ export const authMockService = {
             rememberMe,
             timestamp: Date.now(),
           };
-          localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+          persistAuthSession(sessionData);
         } catch (err) {
           console.error('Session storage error:', err);
         }
@@ -1945,7 +1958,7 @@ export const authMockService = {
             rememberMe,
             timestamp: Date.now(),
           };
-          localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+          persistAuthSession(sessionData);
         } catch (err) {
           console.error('Session storage error:', err);
         }
@@ -2024,7 +2037,7 @@ export const authMockService = {
               rememberMe,
               timestamp: Date.now(),
             };
-            localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+            persistAuthSession(sessionData);
             return {
               success: true,
               user: finalUser,
@@ -2091,7 +2104,7 @@ export const authMockService = {
               rememberMe,
               timestamp: Date.now(),
             };
-            localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+            persistAuthSession(sessionData);
             return {
               success: true,
               user: finalUser,
@@ -2154,7 +2167,7 @@ export const authMockService = {
             rememberMe,
             timestamp: Date.now(),
           };
-          localStorage.setItem('cool_crm_auth', JSON.stringify(sessionData));
+          persistAuthSession(sessionData);
         } catch (err) {
           console.error('Session storage error:', err);
         }
@@ -2382,9 +2395,15 @@ export const authMockService = {
     } catch (err) {
       console.error('Firebase sign out error:', err);
     }
+    cachedD1Admins = [];
+    cachedD1Users = [];
+    resetWorkerMockCaches();
+    resetAdminMockCache();
+    chatApiService.resetSessionCache();
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem('cool_crm_auth');
+        window.dispatchEvent(new Event('crm_auth_updated'));
       } catch (err) {
         console.error('Error during logout cleanup:', err);
       }

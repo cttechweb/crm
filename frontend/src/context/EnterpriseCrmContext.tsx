@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import {
   CrmTask,
   CrmLead,
@@ -49,6 +50,14 @@ import {
 import { userApiService } from '@/services/userApiService';
 import { campaignApiService, rbacApiService } from '@/services/extendedApiService';
 import { notificationService } from '@/services/notificationService';
+import {
+  syncApiService,
+  broadcastCrmEvent,
+  subscribeCrossTabSync,
+  DOMAIN_TO_EVENTS,
+} from '@/services/syncService';
+import { resetWorkerMockCaches } from '@/services/workerMockService';
+import { resetAdminMockCache } from '@/services/adminMockService';
 
 interface EnterpriseCrmContextType {
   currentRole: UserRole;
@@ -202,6 +211,7 @@ function hasAuthenticatedSession(): boolean {
 }
 
 export function EnterpriseCrmProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
   const [currentRole, setCurrentRole] = useState<UserRole>('Super Admin');
   const [globalSearch, setGlobalSearch] = useState('');
 
@@ -213,6 +223,10 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   const [isCustomersLoading, setIsCustomersLoading] = useState(false);
   const [customersError, setCustomersError] = useState<string | null>(null);
   const isFetchingDataRef = useRef(false);
+  const sessionEpochRef = useRef(0);
+  const loadedForUserIdRef = useRef<string | null>(null);
+  const lastSyncVersionsRef = useRef<Record<string, number> | null>(null);
+  const fallbackPollTickRef = useRef(0);
   const [salesOpportunities, setSalesOpportunities] = useState<CrmSalesOpportunity[]>([]);
   const [quotations, setQuotations] = useState<CrmQuotation[]>([]);
   const [salesOrders, setSalesOrders] = useState<CrmSalesOrder[]>([]);
@@ -230,8 +244,15 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   const [rbacRules, setRbacRules] = useState<PermissionRule[]>([]);
 
   const clearAllData = () => {
+    sessionEpochRef.current += 1;
+    loadedForUserIdRef.current = null;
+    lastSyncVersionsRef.current = null;
+    isFetchingDataRef.current = false;
+    isFetchingUsersRef.current = false;
     setLeads([]);
+    setLeadsError(null);
     setCustomers([]);
+    setCustomersError(null);
     setSalesOpportunities([]);
     setTasks([]);
     setQuotations([]);
@@ -245,22 +266,30 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
     setSuppliers([]);
     setPurchaseOrders([]);
     setStockTransfers([]);
+    setRbacRules([]);
+    resetWorkerMockCaches();
+    resetAdminMockCache();
+  };
+
+  const dispatchLocalOnly = (eventName?: string) => {
+    if (typeof window === 'undefined' || !eventName) return;
+    window.dispatchEvent(new Event(eventName));
   };
 
   const emitUpdate = (eventName?: string) => {
-    if (typeof window === 'undefined') return;
-    if (eventName) {
-      window.dispatchEvent(new Event(eventName));
-    }
+    if (typeof window === 'undefined' || !eventName) return;
+    broadcastCrmEvent(eventName);
   };
 
   // Authoritative fetch of users strictly from Cloudflare D1 (/api/users)
-  const fetchAuthoritativeUsers = async () => {
-    if (isFetchingUsersRef.current) return;
+  const fetchAuthoritativeUsers = async (force = false) => {
+    if (isFetchingUsersRef.current && !force) return;
     if (isPublicAuthRoute() || !hasAuthenticatedSession()) return;
+    const myEpoch = sessionEpochRef.current;
     isFetchingUsersRef.current = true;
     try {
       const res = await userApiService.getUsers({ limit: 100 });
+      if (sessionEpochRef.current !== myEpoch) return;
       if (res && res.success && Array.isArray(res.users)) {
         const activeServerUsers = res.users.filter(
           (u) => u.is_active === 1 || u.is_active === true
@@ -299,14 +328,123 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         console.warn('[EnterpriseCrmContext] Authoritative users fetch failed:', err);
       }
     } finally {
-      isFetchingUsersRef.current = false;
+      if (sessionEpochRef.current === myEpoch) {
+        isFetchingUsersRef.current = false;
+      }
     }
   };
 
-  const loadAllDataFromDatabase = async () => {
-    if (isFetchingDataRef.current) return;
+  const refreshSliceByDomain = async (domain: string, myEpoch: number) => {
+    const stale = () => sessionEpochRef.current !== myEpoch || !hasAuthenticatedSession();
+    try {
+      switch (domain) {
+        case 'leads': {
+          const res = await leadApiService.getLeads({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.leads)) {
+            setLeads(res.leads);
+            setLeadsError(null);
+          }
+          break;
+        }
+        case 'customers': {
+          const res = await customerApiService.getCustomers({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.customers)) {
+            setCustomers(res.customers);
+            setCustomersError(null);
+          }
+          break;
+        }
+        case 'opportunities': {
+          const res = await opportunityApiService.getOpportunities({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.opportunities)) setSalesOpportunities(res.opportunities);
+          break;
+        }
+        case 'tasks': {
+          const res = await taskApiService.getTasks({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.tasks)) setTasks(res.tasks);
+          break;
+        }
+        case 'quotations': {
+          const res = await quotationApiService.getQuotations({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.quotations)) setQuotations(res.quotations);
+          break;
+        }
+        case 'orders': {
+          const res = await salesOrderApiService.getSalesOrders({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.orders)) setSalesOrders(res.orders);
+          break;
+        }
+        case 'invoices': {
+          const res = await invoiceApiService.getInvoices({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.invoices)) setInvoices(res.invoices);
+          break;
+        }
+        case 'proformas': {
+          const res = await proformaApiService.getProformas({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.proformas)) setProformas(res.proformas);
+          break;
+        }
+        case 'receipts': {
+          const res = await receiptApiService.getReceipts({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.receipts)) setReceipts(res.receipts);
+          break;
+        }
+        case 'deliveryNotes': {
+          const res = await deliveryNoteApiService.getDeliveryNotes({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.deliveryNotes)) setDeliveryNotes(res.deliveryNotes);
+          break;
+        }
+        case 'inventory': {
+          const res = await crmInventoryApiService.getInventory({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.purchaseStocks)) setPurchaseStocks(res.purchaseStocks);
+          break;
+        }
+        case 'suppliers': {
+          const res = await supplierApiService.getSuppliers({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.suppliers)) setSuppliers(res.suppliers);
+          break;
+        }
+        case 'purchaseOrders': {
+          const res = await purchaseOrderApiService.getPurchaseOrders({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.orders)) setPurchaseOrders(res.orders);
+          break;
+        }
+        case 'stockTransfers': {
+          const res = await stockTransferApiService.getStockTransfers({ limit: 100 });
+          if (!stale() && res && Array.isArray(res.transfers)) setStockTransfers(res.transfers);
+          break;
+        }
+        case 'campaigns': {
+          const list = await campaignApiService.getCampaigns();
+          if (!stale() && Array.isArray(list)) setCampaigns(list);
+          break;
+        }
+        case 'rbac': {
+          const rules = await rbacApiService.getRules();
+          if (!stale() && Array.isArray(rules)) setRbacRules(rules);
+          break;
+        }
+        case 'users': {
+          await fetchAuthoritativeUsers(true);
+          break;
+        }
+      }
+    } catch {
+      // Resilient background sync: retain last valid state on transient error
+    }
+  };
+
+  const loadAllDataFromDatabase = async (force = false) => {
+    if (isFetchingDataRef.current && !force) return;
     if (isPublicAuthRoute() || !hasAuthenticatedSession()) return;
+    const activeUser = authMockService.getCurrentUser();
+    const activeUserId = activeUser?.id || null;
+    if (!activeUserId) return;
+
+    const myEpoch = sessionEpochRef.current;
+    loadedForUserIdRef.current = activeUserId;
     isFetchingDataRef.current = true;
+    const stale = () => sessionEpochRef.current !== myEpoch || !hasAuthenticatedSession();
 
     try {
       setIsLeadsLoading(true);
@@ -316,129 +454,174 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         leadApiService
           .getLeads({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.leads)) {
+            if (!stale() && res && Array.isArray(res.leads)) {
               setLeads(res.leads);
               setLeadsError(null);
             }
           })
           .catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : 'Failed to fetch leads from CRM database';
-            setLeadsError(msg);
+            if (!stale()) {
+              const msg = err instanceof Error ? err.message : 'Failed to fetch leads from CRM database';
+              setLeadsError(msg);
+            }
           })
-          .finally(() => setIsLeadsLoading(false)),
+          .finally(() => {
+            if (!stale()) setIsLeadsLoading(false);
+          }),
 
         customerApiService
           .getCustomers({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.customers)) {
+            if (!stale() && res && Array.isArray(res.customers)) {
               setCustomers(res.customers);
               setCustomersError(null);
             }
           })
           .catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : 'Failed to fetch customers from CRM database';
-            setCustomersError(msg);
+            if (!stale()) {
+              const msg = err instanceof Error ? err.message : 'Failed to fetch customers from CRM database';
+              setCustomersError(msg);
+            }
           })
-          .finally(() => setIsCustomersLoading(false)),
+          .finally(() => {
+            if (!stale()) setIsCustomersLoading(false);
+          }),
 
         opportunityApiService
           .getOpportunities({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.opportunities)) setSalesOpportunities(res.opportunities);
+            if (!stale() && res && Array.isArray(res.opportunities)) setSalesOpportunities(res.opportunities);
           })
           .catch(() => {}),
 
         taskApiService
           .getTasks({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.tasks)) setTasks(res.tasks);
+            if (!stale() && res && Array.isArray(res.tasks)) setTasks(res.tasks);
           })
           .catch(() => {}),
 
         quotationApiService
           .getQuotations({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.quotations)) setQuotations(res.quotations);
+            if (!stale() && res && Array.isArray(res.quotations)) setQuotations(res.quotations);
           })
           .catch(() => {}),
 
         salesOrderApiService
           .getSalesOrders({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.orders)) setSalesOrders(res.orders);
+            if (!stale() && res && Array.isArray(res.orders)) setSalesOrders(res.orders);
           })
           .catch(() => {}),
 
         invoiceApiService
           .getInvoices({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.invoices)) setInvoices(res.invoices);
+            if (!stale() && res && Array.isArray(res.invoices)) setInvoices(res.invoices);
           })
           .catch(() => {}),
 
         receiptApiService
           .getReceipts({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.receipts)) setReceipts(res.receipts);
+            if (!stale() && res && Array.isArray(res.receipts)) setReceipts(res.receipts);
           })
           .catch(() => {}),
 
         deliveryNoteApiService
           .getDeliveryNotes({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.deliveryNotes)) setDeliveryNotes(res.deliveryNotes);
+            if (!stale() && res && Array.isArray(res.deliveryNotes)) setDeliveryNotes(res.deliveryNotes);
           })
           .catch(() => {}),
 
         proformaApiService
           .getProformas({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.proformas)) setProformas(res.proformas);
+            if (!stale() && res && Array.isArray(res.proformas)) setProformas(res.proformas);
           })
           .catch(() => {}),
 
         crmInventoryApiService
           .getInventory({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.purchaseStocks)) setPurchaseStocks(res.purchaseStocks);
+            if (!stale() && res && Array.isArray(res.purchaseStocks)) setPurchaseStocks(res.purchaseStocks);
           })
           .catch(() => {}),
 
         supplierApiService
           .getSuppliers({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.suppliers)) setSuppliers(res.suppliers);
+            if (!stale() && res && Array.isArray(res.suppliers)) setSuppliers(res.suppliers);
           })
           .catch(() => {}),
 
         purchaseOrderApiService
           .getPurchaseOrders({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.orders)) setPurchaseOrders(res.orders);
+            if (!stale() && res && Array.isArray(res.orders)) setPurchaseOrders(res.orders);
           })
           .catch(() => {}),
 
         stockTransferApiService
           .getStockTransfers({ limit: 100 })
           .then((res) => {
-            if (res && Array.isArray(res.transfers)) setStockTransfers(res.transfers);
+            if (!stale() && res && Array.isArray(res.transfers)) setStockTransfers(res.transfers);
           })
           .catch(() => {}),
 
         campaignApiService
           .getCampaigns()
-          .then((list) => setCampaigns(list))
+          .then((list) => {
+            if (!stale() && Array.isArray(list)) setCampaigns(list);
+          })
           .catch(() => {}),
 
         rbacApiService
           .getRules()
-          .then((rules) => setRbacRules(rules))
+          .then((rules) => {
+            if (!stale() && Array.isArray(rules)) setRbacRules(rules);
+          })
+          .catch(() => {}),
+
+        syncApiService
+          .getState()
+          .then((syncRes) => {
+            if (!stale() && syncRes?.success && syncRes.versions) {
+              lastSyncVersionsRef.current = syncRes.versions;
+            }
+          })
           .catch(() => {}),
       ]);
+
+      // Broadcast domain signals so standalone pages also refresh on user login/switch
+      if (!stale()) {
+        Object.values(DOMAIN_TO_EVENTS)
+          .flat()
+          .forEach((evt) => dispatchLocalOnly(evt));
+      }
     } finally {
-      isFetchingDataRef.current = false;
+      if (sessionEpochRef.current === myEpoch) {
+        isFetchingDataRef.current = false;
+      }
     }
   };
+
+  // Detect client-side route transition from /login into any protected CRM route or user account switch
+  useEffect(() => {
+    if (isPublicAuthRoute()) return;
+    const activeUser = authMockService.getCurrentUser();
+    if (!activeUser?.id) return;
+
+    if (loadedForUserIdRef.current !== activeUser.id) {
+      if (loadedForUserIdRef.current !== null) {
+        clearAllData();
+      }
+      void loadAllDataFromDatabase(true);
+      void fetchAuthoritativeUsers(true);
+    }
+  }, [pathname]);
 
   useEffect(() => {
     loadAllDataFromDatabase();
@@ -449,82 +632,132 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       if (isLiveSyncInProgress) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (isPublicAuthRoute() || !hasAuthenticatedSession()) return;
+
+      const activeUser = authMockService.getCurrentUser();
+      if (activeUser?.id && loadedForUserIdRef.current !== activeUser.id) {
+        if (loadedForUserIdRef.current !== null) {
+          clearAllData();
+        }
+        await loadAllDataFromDatabase(true);
+        await fetchAuthoritativeUsers(true);
+        return;
+      }
+
+      const myEpoch = sessionEpochRef.current;
       isLiveSyncInProgress = true;
 
       try {
-        fetchAuthoritativeUsers();
+        const syncRes = await syncApiService.getState();
+        if (sessionEpochRef.current !== myEpoch || !hasAuthenticatedSession()) return;
 
-        try {
-          const res = await leadApiService.getLeads({ limit: 100 });
-          if (res && Array.isArray(res.leads)) {
-            setLeads(res.leads);
-          }
-        } catch {}
+        if (syncRes && syncRes.success && syncRes.versions) {
+          const nextVersions = syncRes.versions;
+          const prevVersions = lastSyncVersionsRef.current;
+          lastSyncVersionsRef.current = nextVersions;
 
-        try {
-          const res = await customerApiService.getCustomers({ limit: 100 });
-          if (res && Array.isArray(res.customers)) {
-            setCustomers(res.customers);
+          if (!prevVersions) {
+            return;
           }
-        } catch {}
 
-        try {
-          const res = await taskApiService.getTasks({ limit: 100 });
-          if (res && Array.isArray(res.tasks)) {
-            setTasks(res.tasks);
-          }
-        } catch {}
+          const changedDomains = Object.keys(nextVersions).filter(
+            (domain) => (nextVersions[domain] || 0) > (prevVersions[domain] || 0)
+          );
 
-        try {
-          const res = await opportunityApiService.getOpportunities({ limit: 100 });
-          if (res && Array.isArray(res.opportunities)) {
-            setSalesOpportunities(res.opportunities);
+          if (changedDomains.length > 0) {
+            await Promise.allSettled(
+              changedDomains.map((domain) => refreshSliceByDomain(domain, myEpoch))
+            );
+            if (sessionEpochRef.current !== myEpoch) return;
+
+            const eventsToEmit = new Set<string>();
+            changedDomains.forEach((domain) => {
+              (DOMAIN_TO_EVENTS[domain] || []).forEach((evt) => eventsToEmit.add(evt));
+            });
+            eventsToEmit.forEach((evt) => dispatchLocalOnly(evt));
           }
-        } catch {}
+          return;
+        }
+      } catch {
+        // Fallback when /api/sync/state is temporarily unavailable: periodic targeted sync
       } finally {
         isLiveSyncInProgress = false;
       }
+
+      if (sessionEpochRef.current !== myEpoch || !hasAuthenticatedSession()) return;
+      fallbackPollTickRef.current += 1;
+      if (fallbackPollTickRef.current % 3 === 1) {
+        await Promise.allSettled([
+          fetchAuthoritativeUsers(),
+          refreshSliceByDomain('leads', myEpoch),
+          refreshSliceByDomain('customers', myEpoch),
+          refreshSliceByDomain('tasks', myEpoch),
+          refreshSliceByDomain('opportunities', myEpoch),
+          refreshSliceByDomain('quotations', myEpoch),
+          refreshSliceByDomain('orders', myEpoch),
+          refreshSliceByDomain('purchaseOrders', myEpoch),
+        ]);
+      }
     };
 
-    const pollTimer = setInterval(syncActiveDataFromDatabase, 5000);
+    const pollTimer = setInterval(syncActiveDataFromDatabase, 4000);
 
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        syncActiveDataFromDatabase();
+        void syncActiveDataFromDatabase();
       }
     };
     const handleWindowFocus = () => {
-      syncActiveDataFromDatabase();
+      void syncActiveDataFromDatabase();
+    };
+    const handleOnline = () => {
+      void syncActiveDataFromDatabase();
     };
     const handleAuthUpdate = () => {
       if (hasAuthenticatedSession()) {
-        loadAllDataFromDatabase();
-        fetchAuthoritativeUsers();
+        const activeUser = authMockService.getCurrentUser();
+        if (loadedForUserIdRef.current !== (activeUser?.id || null)) {
+          clearAllData();
+        }
+        void loadAllDataFromDatabase(true);
+        void fetchAuthoritativeUsers(true);
       } else {
         clearAllData();
         setUsers([]);
       }
     };
     const handleUsersUpdate = () => {
-      fetchAuthoritativeUsers();
+      void fetchAuthoritativeUsers(true);
     };
+
+    const unsubCrossTab = subscribeCrossTabSync((eventName) => {
+      const myEpoch = sessionEpochRef.current;
+      dispatchLocalOnly(eventName);
+      Object.entries(DOMAIN_TO_EVENTS).forEach(([domain, evts]) => {
+        if (evts.includes(eventName)) {
+          void refreshSliceByDomain(domain, myEpoch);
+        }
+      });
+    });
 
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', handleWindowFocus);
+      window.addEventListener('online', handleOnline);
       window.addEventListener('crm_auth_updated', handleAuthUpdate);
       window.addEventListener('crm_users_updated', handleUsersUpdate);
     }
 
     return () => {
       clearInterval(pollTimer);
+      unsubCrossTab();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', handleWindowFocus);
+        window.removeEventListener('online', handleOnline);
         window.removeEventListener('crm_auth_updated', handleAuthUpdate);
         window.removeEventListener('crm_users_updated', handleUsersUpdate);
       }
@@ -549,16 +782,20 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       department: taskData.department || (isShemin ? 'Executive' : 'Operations Desk'),
       dueTime: isLateTask || !taskData.dueTime ? '10:00 AM' : taskData.dueTime,
     };
+    const prevTasks = tasks;
     setTasks((prev) => [newTask, ...prev.filter((t) => t.id !== uniqueId)]);
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .createTask(newTask)
       .then((res) => {
         if (res?.task) {
           setTasks((prev) => prev.map((t) => (t.id === uniqueId ? res.task : t)));
         }
+        emitUpdate('crm_tasks_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] createTask failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createTask failed on D1:', err);
+        setTasks(prevTasks);
+      });
   };
 
   const createTask = (taskData: Partial<CrmTask> & { taskDetails: string }) => {
@@ -606,21 +843,26 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       ],
       comments: taskData.comments || [],
     };
+    const prevTasks = tasks;
     setTasks((prev) => [newTask, ...prev.filter((t) => t.id !== uniqueId)]);
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .createTask(newTask)
       .then((res) => {
         if (res?.task) {
           setTasks((prev) => prev.map((t) => (t.id === uniqueId ? res.task : t)));
         }
+        emitUpdate('crm_tasks_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] createTask failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createTask failed on D1:', err);
+        setTasks(prevTasks);
+      });
     return newTask;
   };
 
   const assignTask = (taskId: string, employeeName: string, managerName = 'Operations Manager') => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const existing = tasks.find((t) => t.id === taskId);
     setTasks((prev) =>
       prev.map((t) => {
         if (t.id !== taskId) return t;
@@ -643,18 +885,22 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         };
       })
     );
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTask(taskId, {
         assignedEmployee: employeeName,
         assignee: { name: employeeName },
         status: 'Assigned',
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] assignTask failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] assignTask failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const acceptTask = (taskId: string, employeeName = 'Employee') => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const existing = tasks.find((t) => t.id === taskId);
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
@@ -676,19 +922,22 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
           : t
       )
     );
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTaskStatus(taskId, { status: 'Accepted', notes: `Accepted by ${employeeName}` })
-      .catch((err) => console.error('[EnterpriseCrmContext] acceptTask failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] acceptTask failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const startTask = (taskId: string, employeeName = 'Employee') => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    let nextProgress = 15;
+    const existing = tasks.find((t) => t.id === taskId);
+    const nextProgress = Math.max(existing?.progress || 0, 15);
     setTasks((prev) =>
       prev.map((t) => {
         if (t.id !== taskId) return t;
-        nextProgress = Math.max(t.progress || 0, 15);
         return {
           ...t,
           status: 'In Progress',
@@ -707,14 +956,18 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         };
       })
     );
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTaskStatus(taskId, { status: 'In Progress', progress: nextProgress, notes: 'Work started on task' })
-      .catch((err) => console.error('[EnterpriseCrmContext] startTask failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] startTask failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const updateTaskProgress = (taskId: string, progress: number, employeeName = 'Employee', note?: string) => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const existing = tasks.find((t) => t.id === taskId);
     const nextStatus: TaskStatus = progress === 100 ? 'Completed' : 'In Progress';
     setTasks((prev) =>
       prev.map((t) =>
@@ -739,18 +992,22 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
           : t
       )
     );
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTaskStatus(taskId, {
         status: nextStatus,
         progress,
         notes: note || `Updated progress to ${progress}%`,
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] updateTaskProgress failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateTaskProgress failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const completeTask = (taskId: string, employeeName = 'Employee', notes?: string) => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const existing = tasks.find((t) => t.id === taskId);
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
@@ -774,18 +1031,22 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
           : t
       )
     );
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTaskStatus(taskId, {
         status: 'Completed',
         progress: 100,
         notes: notes || 'Task completed by employee',
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] completeTask failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] completeTask failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const reviewTask = (taskId: string, managerName = 'Sales Manager', notes?: string) => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const existing = tasks.find((t) => t.id === taskId);
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
@@ -809,17 +1070,21 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
           : t
       )
     );
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTaskStatus(taskId, {
         status: 'Reviewed',
         notes: notes || 'Manager approved & signed off on task completion',
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] reviewTask failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] reviewTask failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const addCommentToTask = (taskId: string, text: string, author = 'User', role = 'Employee') => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const existing = tasks.find((t) => t.id === taskId);
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
@@ -844,12 +1109,18 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
           : t
       )
     );
-    emitUpdate('crm_tasks_updated');
-    taskApiService.addComment(taskId, text).catch((err) => console.error('[EnterpriseCrmContext] addComment failed:', err));
+    taskApiService
+      .addComment(taskId, text)
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] addComment failed:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const updateTaskStatusWorkflow = (taskId: string, status: TaskStatus, actor = 'User', role = 'Manager', note?: string) => {
     const now = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const existing = tasks.find((t) => t.id === taskId);
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
@@ -871,10 +1142,13 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
           : t
       )
     );
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTaskStatus(taskId, { status, notes: note })
-      .catch((err) => console.error('[EnterpriseCrmContext] updateTaskStatusWorkflow failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateTaskStatusWorkflow failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === taskId ? existing : t)));
+      });
   };
 
   const updateTask = (id: string, updated: Partial<CrmTask>) => {
@@ -883,30 +1157,43 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       ...(updated.assignee?.name && !updated.assignedEmployee ? { assignedEmployee: updated.assignee.name } : {}),
       ...(updated.assignedEmployee && !updated.assignee ? { assignee: { name: updated.assignedEmployee } } : {}),
     };
+    const existingTask = tasks.find((t) => t.id === id);
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...enriched } : t)));
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTask(id, enriched)
       .then((res) => {
         if (res?.task) setTasks((prev) => prev.map((t) => (t.id === id ? res.task : t)));
+        emitUpdate('crm_tasks_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] updateTask failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateTask failed on D1:', err);
+        if (existingTask) setTasks((prev) => prev.map((t) => (t.id === id ? existingTask : t)));
+      });
   };
 
   const toggleTaskStatus = (id: string) => {
     const existing = tasks.find((t) => t.id === id);
     const nextStatus: TaskStatus = existing?.status === 'Completed' ? 'Pending' : 'Completed';
     setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, status: nextStatus } : t)));
-    emitUpdate('crm_tasks_updated');
     taskApiService
       .updateTaskStatus(id, { status: nextStatus })
-      .catch((err) => console.error('[EnterpriseCrmContext] toggleTaskStatus failed on D1:', err));
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] toggleTaskStatus failed on D1:', err);
+        if (existing) setTasks((prev) => prev.map((t) => (t.id === id ? existing : t)));
+      });
   };
 
   const deleteTask = (id: string) => {
+    const prevTasks = tasks;
     setTasks((prev) => prev.filter((t) => t.id !== id));
-    emitUpdate('crm_tasks_updated');
-    taskApiService.deleteTask(id).catch((err) => console.error('[EnterpriseCrmContext] deleteTask failed on D1:', err));
+    taskApiService
+      .deleteTask(id)
+      .then(() => emitUpdate('crm_tasks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteTask failed on D1:', err);
+        setTasks(prevTasks);
+      });
   };
 
   // =========================================================================
@@ -1143,11 +1430,15 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   };
 
   const deleteOpportunity = (id: string) => {
+    const prevOpps = salesOpportunities;
     setSalesOpportunities((prev) => prev.filter((opp) => opp.id !== id));
-    emitUpdate('crm_opportunities_updated');
     opportunityApiService
       .deleteOpportunity(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteOpportunity failed on D1:', err));
+      .then(() => emitUpdate('crm_opportunities_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteOpportunity failed on D1:', err);
+        setSalesOpportunities(prevOpps);
+      });
   };
 
   // =========================================================================
@@ -1201,11 +1492,15 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   };
 
   const deleteQuotation = (id: string) => {
+    const prevQuotes = quotations;
     setQuotations((prev) => prev.filter((q) => q.id !== id));
-    emitUpdate('crm_quotations_updated');
     quotationApiService
       .deleteQuotation(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteQuotation failed on D1:', err));
+      .then(() => emitUpdate('crm_quotations_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteQuotation failed on D1:', err);
+        setQuotations(prevQuotes);
+      });
   };
 
   const convertQuotationToSalesOrder = async (quotationId: string): Promise<CrmSalesOrder | null> => {
@@ -1413,11 +1708,15 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   };
 
   const deleteSalesOrder = (id: string) => {
+    const prevOrders = salesOrders;
     setSalesOrders((prev) => prev.filter((o) => o.id !== id));
-    emitUpdate('crm_orders_updated');
     salesOrderApiService
       .deleteSalesOrder(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteSalesOrder failed on D1:', err));
+      .then(() => emitUpdate('crm_orders_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteSalesOrder failed on D1:', err);
+        setSalesOrders(prevOrders);
+      });
   };
 
   // =========================================================================
@@ -1445,7 +1744,6 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       status: derivedStatus,
     };
     setInvoices((prev) => [newInv, ...prev.filter((inv) => inv.id !== newInv.id)]);
-    emitUpdate('crm_invoices_updated');
 
     invoiceApiService
       .createInvoice(newInv)
@@ -1453,11 +1751,16 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         if (created) {
           setInvoices((prev) => prev.map((inv) => (inv.id === uniqueId ? created : inv)));
         }
+        emitUpdate('crm_invoices_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] createInvoice failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createInvoice failed on D1:', err);
+        setInvoices((prev) => prev.filter((inv) => inv.id !== uniqueId));
+      });
   };
 
   const updateInvoice = (id: string, updated: Partial<CrmInvoice>) => {
+    const existing = invoices.find((inv) => inv.id === id);
     setInvoices((prev) =>
       prev.map((inv) => {
         if (inv.id !== id) return inv;
@@ -1478,19 +1781,29 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         return { ...inv, ...updated, id, paidAmount: paid, balanceAmount: balance, status };
       })
     );
-    emitUpdate('crm_invoices_updated');
 
     invoiceApiService
       .updateInvoice(id, updated)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateInvoice failed on D1:', err));
+      .then((saved) => {
+        if (saved) setInvoices((prev) => prev.map((inv) => (inv.id === id ? saved : inv)));
+        emitUpdate('crm_invoices_updated');
+      })
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateInvoice failed on D1:', err);
+        if (existing) setInvoices((prev) => prev.map((inv) => (inv.id === id ? existing : inv)));
+      });
   };
 
   const deleteInvoice = (id: string) => {
+    const prevInvoices = invoices;
     setInvoices((prev) => prev.filter((inv) => inv.id !== id));
-    emitUpdate('crm_invoices_updated');
     invoiceApiService
       .deleteInvoice(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteInvoice failed on D1:', err));
+      .then(() => emitUpdate('crm_invoices_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteInvoice failed on D1:', err);
+        setInvoices(prevInvoices);
+      });
   };
 
   // =========================================================================
@@ -1504,29 +1817,40 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       piNumber: piData.piNumber || `CTPI#${Date.now().toString().slice(-4)}`,
     };
     setProformas((prev) => [newPi, ...prev]);
-    emitUpdate('crm_proforma_invoices_updated');
     proformaApiService
       .createProforma(newPi)
       .then((res) => {
         if (res?.proforma) setProformas((prev) => prev.map((p) => (p.id === newPi.id ? res.proforma! : p)));
+        emitUpdate('crm_proforma_invoices_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] createProforma failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createProforma failed on D1:', err);
+        setProformas((prev) => prev.filter((p) => p.id !== newPi.id));
+      });
   };
 
   const updateProforma = (id: string, updatedFields: Partial<CrmProformaInvoice>) => {
+    const existing = proformas.find((p) => p.id === id);
     setProformas((prev) => prev.map((p) => (p.id === id ? { ...p, ...updatedFields } : p)));
-    emitUpdate('crm_proforma_invoices_updated');
     proformaApiService
       .updateProforma(id, updatedFields)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateProforma failed on D1:', err));
+      .then(() => emitUpdate('crm_proforma_invoices_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateProforma failed on D1:', err);
+        if (existing) setProformas((prev) => prev.map((p) => (p.id === id ? existing : p)));
+      });
   };
 
   const deleteProforma = (id: string) => {
+    const prevList = proformas;
     setProformas((prev) => prev.filter((p) => p.id !== id));
-    emitUpdate('crm_proforma_invoices_updated');
     proformaApiService
       .deleteProforma(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteProforma failed on D1:', err));
+      .then(() => emitUpdate('crm_proforma_invoices_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteProforma failed on D1:', err);
+        setProformas(prevList);
+      });
   };
 
   const addReceipt = (recData: Omit<CrmReceipt, 'id'>) => {
@@ -1536,29 +1860,40 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       receiptNumber: recData.receiptNumber || `REC-${Date.now().toString().slice(-4)}`,
     };
     setReceipts((prev) => [newRec, ...prev]);
-    emitUpdate('crm_receipts_updated');
     receiptApiService
       .createReceipt(newRec)
       .then((res) => {
         if (res?.receipt) setReceipts((prev) => prev.map((r) => (r.id === newRec.id ? res.receipt! : r)));
+        emitUpdate('crm_receipts_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] createReceipt failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createReceipt failed on D1:', err);
+        setReceipts((prev) => prev.filter((r) => r.id !== newRec.id));
+      });
   };
 
   const updateReceipt = (id: string, updatedFields: Partial<CrmReceipt>) => {
+    const existing = receipts.find((r) => r.id === id);
     setReceipts((prev) => prev.map((r) => (r.id === id ? { ...r, ...updatedFields } : r)));
-    emitUpdate('crm_receipts_updated');
     receiptApiService
       .updateReceipt(id, updatedFields)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateReceipt failed on D1:', err));
+      .then(() => emitUpdate('crm_receipts_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateReceipt failed on D1:', err);
+        if (existing) setReceipts((prev) => prev.map((r) => (r.id === id ? existing : r)));
+      });
   };
 
   const deleteReceipt = (id: string) => {
+    const prevList = receipts;
     setReceipts((prev) => prev.filter((r) => r.id !== id));
-    emitUpdate('crm_receipts_updated');
     receiptApiService
       .deleteReceipt(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteReceipt failed on D1:', err));
+      .then(() => emitUpdate('crm_receipts_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteReceipt failed on D1:', err);
+        setReceipts(prevList);
+      });
   };
 
   const addDeliveryNote = (dnData: Omit<CrmDeliveryNote, 'id'>) => {
@@ -1568,31 +1903,42 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       deliveryNoteNumber: dnData.deliveryNoteNumber || `DN-${Date.now().toString().slice(-4)}`,
     };
     setDeliveryNotes((prev) => [newDn, ...prev]);
-    emitUpdate('crm_delivery_notes_updated');
     deliveryNoteApiService
       .createDeliveryNote(newDn)
       .then((res) => {
         if (res?.deliveryNote) {
           setDeliveryNotes((prev) => prev.map((d) => (d.id === newDn.id ? res.deliveryNote! : d)));
         }
+        emitUpdate('crm_delivery_notes_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] createDeliveryNote failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createDeliveryNote failed on D1:', err);
+        setDeliveryNotes((prev) => prev.filter((d) => d.id !== newDn.id));
+      });
   };
 
   const updateDeliveryNote = (id: string, updatedFields: Partial<CrmDeliveryNote>) => {
+    const existing = deliveryNotes.find((d) => d.id === id);
     setDeliveryNotes((prev) => prev.map((d) => (d.id === id ? { ...d, ...updatedFields } : d)));
-    emitUpdate('crm_delivery_notes_updated');
     deliveryNoteApiService
       .updateDeliveryNote(id, updatedFields)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateDeliveryNote failed on D1:', err));
+      .then(() => emitUpdate('crm_delivery_notes_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateDeliveryNote failed on D1:', err);
+        if (existing) setDeliveryNotes((prev) => prev.map((d) => (d.id === id ? existing : d)));
+      });
   };
 
   const deleteDeliveryNote = (id: string) => {
+    const prevList = deliveryNotes;
     setDeliveryNotes((prev) => prev.filter((d) => d.id !== id));
-    emitUpdate('crm_delivery_notes_updated');
     deliveryNoteApiService
       .deleteDeliveryNote(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteDeliveryNote failed on D1:', err));
+      .then(() => emitUpdate('crm_delivery_notes_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteDeliveryNote failed on D1:', err);
+        setDeliveryNotes(prevList);
+      });
   };
 
   // =========================================================================
@@ -1605,7 +1951,6 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       slNo: purchaseStocks.length + 1,
     };
     setPurchaseStocks((prev) => [newItem, ...prev]);
-    emitUpdate('crm_stocks_updated');
     crmInventoryApiService
       .createInventoryItem({
         id: newItem.id,
@@ -1616,12 +1961,16 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         stock: newItem.quantity,
         purchaseRate: newItem.unitPrice,
       } as any)
-      .catch((err) => console.error('[EnterpriseCrmContext] createInventoryItem failed on D1:', err));
+      .then(() => emitUpdate('crm_stocks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createInventoryItem failed on D1:', err);
+        setPurchaseStocks((prev) => prev.filter((s) => s.id !== newItem.id));
+      });
   };
 
   const updateStockItem = (id: string, updated: Partial<CrmPurchaseStock>) => {
+    const existing = purchaseStocks.find((s) => s.id === id);
     setPurchaseStocks((prev) => prev.map((s) => (s.id === id ? { ...s, ...updated } : s)));
-    emitUpdate('crm_stocks_updated');
     crmInventoryApiService
       .updateInventoryItem(id, {
         name: updated.productName,
@@ -1630,15 +1979,23 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
         stock: updated.quantity,
         purchaseRate: updated.unitPrice,
       } as any)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateInventoryItem failed on D1:', err));
+      .then(() => emitUpdate('crm_stocks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateInventoryItem failed on D1:', err);
+        if (existing) setPurchaseStocks((prev) => prev.map((s) => (s.id === id ? existing : s)));
+      });
   };
 
   const deleteStockItem = (id: string) => {
+    const prevList = purchaseStocks;
     setPurchaseStocks((prev) => prev.filter((s) => s.id !== id));
-    emitUpdate('crm_stocks_updated');
     crmInventoryApiService
       .deleteInventoryItem(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteInventoryItem failed on D1:', err));
+      .then(() => emitUpdate('crm_stocks_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteInventoryItem failed on D1:', err);
+        setPurchaseStocks(prevList);
+      });
   };
 
   const addSupplier = (supData: Omit<CrmSupplier, 'id' | 'slNo'>) => {
@@ -1652,26 +2009,37 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       phone: supData.phone || (supData as any).contact || '',
     };
     setSuppliers((prev) => [newSup, ...prev]);
-    emitUpdate('crm_suppliers_updated');
     supplierApiService
       .createSupplier(newSup)
-      .catch((err) => console.error('[EnterpriseCrmContext] createSupplier failed on D1:', err));
+      .then(() => emitUpdate('crm_suppliers_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createSupplier failed on D1:', err);
+        setSuppliers((prev) => prev.filter((s) => s.id !== newSup.id));
+      });
   };
 
   const updateSupplier = (id: string, updated: Partial<CrmSupplier>) => {
+    const existing = suppliers.find((s) => s.id === id);
     setSuppliers((prev) => prev.map((s) => (s.id === id ? { ...s, ...updated } : s)));
-    emitUpdate('crm_suppliers_updated');
     supplierApiService
       .updateSupplier(id, updated)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateSupplier failed on D1:', err));
+      .then(() => emitUpdate('crm_suppliers_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateSupplier failed on D1:', err);
+        if (existing) setSuppliers((prev) => prev.map((s) => (s.id === id ? existing : s)));
+      });
   };
 
   const deleteSupplier = (id: string) => {
+    const prevList = suppliers;
     setSuppliers((prev) => prev.filter((s) => s.id !== id));
-    emitUpdate('crm_suppliers_updated');
     supplierApiService
       .deleteSupplier(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteSupplier failed on D1:', err));
+      .then(() => emitUpdate('crm_suppliers_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteSupplier failed on D1:', err);
+        setSuppliers(prevList);
+      });
   };
 
   const addPurchaseOrder = (poData: Omit<CrmPurchaseOrder, 'id' | 'slNo'>) => {
@@ -1687,27 +2055,45 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       approval: 'Waiting for Final Approval',
     };
     setPurchaseOrders((prev) => [newPo, ...prev.filter((p) => p.id !== newPo.id && p.poNumber !== newPo.poNumber)]);
-    emitUpdate('crm_purchase_orders_updated');
     purchaseOrderApiService
       .createPurchaseOrder(newPo)
-      .catch((err) => console.error('[EnterpriseCrmContext] createPurchaseOrder failed on D1:', err));
+      .then((res) => {
+        if (res?.order) {
+          setPurchaseOrders((prev) => prev.map((p) => (p.id === newPo.id ? res.order! : p)));
+        }
+        emitUpdate('crm_purchase_orders_updated');
+      })
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createPurchaseOrder failed on D1:', err);
+        setPurchaseOrders((prev) => prev.filter((p) => p.id !== newPo.id));
+      });
   };
 
   const updatePurchaseOrder = (id: string, updated: Partial<CrmPurchaseOrder>) => {
+    const existing = purchaseOrders.find((p) => p.id === id || p.poNumber === id);
     setPurchaseOrders((prev) => prev.map((p) => (p.id === id || p.poNumber === id ? { ...p, ...updated } : p)));
-    emitUpdate('crm_purchase_orders_updated');
     purchaseOrderApiService
       .updatePurchaseOrder(id, updated)
-      .catch((err) => console.error('[EnterpriseCrmContext] updatePurchaseOrder failed on D1:', err));
+      .then(() => emitUpdate('crm_purchase_orders_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updatePurchaseOrder failed on D1:', err);
+        if (existing) {
+          setPurchaseOrders((prev) => prev.map((p) => (p.id === id || p.poNumber === id ? existing : p)));
+        }
+      });
   };
 
   const deletePurchaseOrder = (id: string) => {
+    const prevOrders = purchaseOrders;
     const matched = purchaseOrders.find((p) => p.id === id || p.poNumber === id);
     setPurchaseOrders((prev) => prev.filter((p) => p.id !== id && p.poNumber !== id));
-    emitUpdate('crm_purchase_orders_updated');
     purchaseOrderApiService
       .deletePurchaseOrder(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deletePurchaseOrder failed on D1:', err));
+      .then(() => emitUpdate('crm_purchase_orders_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deletePurchaseOrder failed on D1:', err);
+        setPurchaseOrders(prevOrders);
+      });
     if (matched?.poNumber && matched.poNumber !== id) {
       purchaseOrderApiService.deletePurchaseOrder(matched.poNumber).catch(() => {});
     }
@@ -1720,18 +2106,25 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       slNo: stockTransfers.length + 1,
     };
     setStockTransfers((prev) => [newSt, ...prev]);
-    emitUpdate('crm_stock_transfers_updated');
     stockTransferApiService
       .createStockTransfer(newSt)
-      .catch((err) => console.error('[EnterpriseCrmContext] createStockTransfer failed on D1:', err));
+      .then(() => emitUpdate('crm_stock_transfers_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createStockTransfer failed on D1:', err);
+        setStockTransfers((prev) => prev.filter((st) => st.id !== newSt.id));
+      });
   };
 
   const deleteStockTransfer = (id: string) => {
+    const prevList = stockTransfers;
     setStockTransfers((prev) => prev.filter((st) => st.id !== id));
-    emitUpdate('crm_stock_transfers_updated');
     stockTransferApiService
       .deleteStockTransfer(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteStockTransfer failed on D1:', err));
+      .then(() => emitUpdate('crm_stock_transfers_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteStockTransfer failed on D1:', err);
+        setStockTransfers(prevList);
+      });
   };
 
   // =========================================================================
@@ -1747,10 +2140,15 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
   };
 
   const deleteUser = (id: string) => {
+    const prevUsers = users;
     setUsers((prev) => prev.filter((u) => u.id !== id));
     userApiService
       .deleteUser(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteUser failed on D1:', err));
+      .then(() => emitUpdate('crm_users_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteUser failed on D1:', err);
+        setUsers(prevUsers);
+      });
   };
 
   // =========================================================================
@@ -1763,37 +2161,52 @@ export function EnterpriseCrmProvider({ children }: { children: React.ReactNode 
       slNo: campaigns.length + 1,
     };
     setCampaigns((prev) => [newCmp, ...prev]);
-    emitUpdate('crm_campaigns_updated');
     campaignApiService
       .createCampaign(newCmp)
       .then((created) => {
         if (created) setCampaigns((prev) => prev.map((c) => (c.id === newCmp.id ? created : c)));
+        emitUpdate('crm_campaigns_updated');
       })
-      .catch((err) => console.error('[EnterpriseCrmContext] createCampaign failed on D1:', err));
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] createCampaign failed on D1:', err);
+        setCampaigns((prev) => prev.filter((c) => c.id !== newCmp.id));
+      });
   };
 
   const updateCampaign = (id: string, updated: Partial<CrmCampaign>) => {
+    const existing = campaigns.find((c) => c.id === id);
     setCampaigns((prev) => prev.map((c) => (c.id === id ? { ...c, ...updated } : c)));
-    emitUpdate('crm_campaigns_updated');
     campaignApiService
       .updateCampaign(id, updated)
-      .catch((err) => console.error('[EnterpriseCrmContext] updateCampaign failed on D1:', err));
+      .then(() => emitUpdate('crm_campaigns_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] updateCampaign failed on D1:', err);
+        if (existing) setCampaigns((prev) => prev.map((c) => (c.id === id ? existing : c)));
+      });
   };
 
   const toggleCampaignListing = (id: string) => {
+    const existing = campaigns.find((c) => c.id === id);
     setCampaigns((prev) => prev.map((c) => (c.id === id ? { ...c, listing: !c.listing } : c)));
-    emitUpdate('crm_campaigns_updated');
     campaignApiService
       .toggleListing(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] toggleCampaignListing failed on D1:', err));
+      .then(() => emitUpdate('crm_campaigns_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] toggleCampaignListing failed on D1:', err);
+        if (existing) setCampaigns((prev) => prev.map((c) => (c.id === id ? existing : c)));
+      });
   };
 
   const deleteCampaign = (id: string) => {
+    const prevCampaigns = campaigns;
     setCampaigns((prev) => prev.filter((c) => c.id !== id));
-    emitUpdate('crm_campaigns_updated');
     campaignApiService
       .deleteCampaign(id)
-      .catch((err) => console.error('[EnterpriseCrmContext] deleteCampaign failed on D1:', err));
+      .then(() => emitUpdate('crm_campaigns_updated'))
+      .catch((err) => {
+        console.error('[EnterpriseCrmContext] deleteCampaign failed on D1:', err);
+        setCampaigns(prevCampaigns);
+      });
   };
 
   return (

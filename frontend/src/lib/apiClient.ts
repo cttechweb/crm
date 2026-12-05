@@ -418,6 +418,7 @@ export async function apiFetch<T = unknown>(
   let response: Response;
   try {
     response = await fetch(url, {
+      cache: 'no-store',
       ...fetchOptions,
       headers,
       body: serializedBody,

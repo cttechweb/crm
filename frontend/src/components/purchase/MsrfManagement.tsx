@@ -45,6 +45,7 @@ import { salesOrderApiService } from '@/services/salesApiService';
 import { crmCatalogApiService } from '@/services/extendedApiService';
 import { MockAuthUser, authMockService } from '@/services/authMockService';
 import { notificationService } from '@/services/notificationService';
+import { broadcastCrmEvent } from '@/services/syncService';
 import { useSearchParams } from 'next/navigation';
 import { useEnterpriseCrm } from '@/context/EnterpriseCrmContext';
 
@@ -329,6 +330,7 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
 
   const [requests, setRequests] = useState<CrmMsrf[]>([]);
   const [loading, setLoading] = useState(true);
+  const [, setStockCacheVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   // Filters
@@ -398,7 +400,13 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
   const [closeSubmitting, setCloseSubmitting] = useState(false);
 
   // Fetch Requests
-  const loadRequests = async () => {
+  const loadRequests = useCallback(async () => {
+    if (!authMockService.getCurrentUser()) {
+      setRequests([]);
+      setSelectedMsrf(null);
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       setError(null);
@@ -415,25 +423,16 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
     } finally {
       setLoading(false);
     }
-  };
+  }, [searchTerm, reportingFilter, procurementFilter]);
 
-  const handleDeleteMsrf = async (id: string, msrfNumber: string) => {
-    if (window.confirm(`Are you sure you want to permanently delete Material Request ${msrfNumber}? This will remove it completely.`)) {
-      try {
-        await msrfApiService.deleteMSRF(id);
-      } catch (err: any) {
-        console.warn('API delete error, updating state:', err);
-      }
-      setRequests((prev) => prev.filter((r) => r.id !== id));
-      if (selectedMsrf && selectedMsrf.id === id) {
-        setSelectedMsrf(null);
-      }
-      loadRequests();
+  const loadStockCaches = useCallback(() => {
+    if (!authMockService.getCurrentUser()) {
+      cachedInventoryProducts = [];
+      cachedStockIns = [];
+      cachedSuppliers = [];
+      setStockCacheVersion((v) => v + 1);
+      return;
     }
-  };
-
-  useEffect(() => {
-    loadRequests();
     Promise.all([
       getLiveProducts({ limit: 500 }).catch(() => ({ success: false, products: [] })),
       crmCatalogApiService.getCustomProducts().catch(() => []),
@@ -442,16 +441,84 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
       supplierApiService.getSuppliers({ limit: 200 }).catch(() => ({ success: false, suppliers: [] })),
     ]).then(([liveRes, customProds, invRes, siRes, supRes]) => {
       const mergedProds: any[] = [];
-      if (liveRes?.products) mergedProds.push(...liveRes.products);
-      if (Array.isArray(customProds)) mergedProds.push(...customProds);
+      // Prioritize real CRM Warehouse Inventory and CRM Products ahead of e-commerce catalog flags
       if ((invRes as any)?.cezconStocks) mergedProds.push(...(invRes as any).cezconStocks);
       if ((invRes as any)?.stocks) mergedProds.push(...(invRes as any).stocks);
       if ((invRes as any)?.inventory) mergedProds.push(...(invRes as any).inventory);
+      if (Array.isArray(customProds)) mergedProds.push(...customProds);
+      if (liveRes?.products) {
+        mergedProds.push(...liveRes.products.map((p: any) => ({ ...p, _isEcomCatalog: true })));
+      }
       cachedInventoryProducts = mergedProds;
       cachedStockIns = (siRes as any)?.records || (siRes as any)?.stockIns || [];
       cachedSuppliers = (supRes as any)?.suppliers || [];
+      setStockCacheVersion((v) => v + 1);
     });
-  }, [reportingFilter, procurementFilter]);
+  }, []);
+
+  const handleDeleteMsrf = async (id: string, msrfNumber: string) => {
+    if (window.confirm(`Are you sure you want to permanently delete Material Request ${msrfNumber}? This will remove it completely.`)) {
+      try {
+        await msrfApiService.deleteMSRF(id);
+        setRequests((prev) => prev.filter((r) => r.id !== id));
+        if (selectedMsrf && selectedMsrf.id === id) {
+          setSelectedMsrf(null);
+        }
+        broadcastCrmEvent('crm_msrf_updated');
+        loadRequests();
+      } catch (err: any) {
+        console.warn('API delete error:', err);
+        alert(err?.message || 'Failed to delete Material Request');
+      }
+    }
+  };
+
+  useEffect(() => {
+    loadRequests();
+    loadStockCaches();
+  }, [loadRequests, loadStockCaches]);
+
+  useEffect(() => {
+    const handleMsrfSync = () => {
+      void loadRequests();
+    };
+    const handleInventorySync = () => {
+      loadStockCaches();
+    };
+    const handleAuthSync = () => {
+      if (!authMockService.getCurrentUser()) {
+        cachedInventoryProducts = [];
+        cachedStockIns = [];
+        cachedSuppliers = [];
+        setRequests([]);
+        setSelectedMsrf(null);
+        setStockCacheVersion((v) => v + 1);
+      } else {
+        void loadRequests();
+        loadStockCaches();
+      }
+    };
+
+    window.addEventListener('crm_msrf_updated', handleMsrfSync);
+    window.addEventListener('crm_purchase_orders_updated', handleMsrfSync);
+    window.addEventListener('crm_stocks_updated', handleInventorySync);
+    window.addEventListener('crm_refresh_inventory_now', handleInventorySync);
+    window.addEventListener('crm_products_updated', handleInventorySync);
+    window.addEventListener('crm_suppliers_updated', handleInventorySync);
+    window.addEventListener('crm_auth_updated', handleAuthSync);
+    window.addEventListener('storage', handleAuthSync);
+
+    return () => {
+      window.removeEventListener('crm_msrf_updated', handleMsrfSync);
+      window.removeEventListener('crm_purchase_orders_updated', handleMsrfSync);
+      window.removeEventListener('crm_stocks_updated', handleInventorySync);
+      window.removeEventListener('crm_refresh_inventory_now', handleInventorySync);
+      window.removeEventListener('crm_products_updated', handleInventorySync);
+      window.removeEventListener('crm_suppliers_updated', handleInventorySync);
+      window.removeEventListener('crm_auth_updated', handleAuthSync);
+      window.removeEventListener('storage', handleAuthSync);
+    };
+  }, [loadRequests, loadStockCaches]);
 
   // Auto-route from Sales Order when Tariq clicks "Generate MSRF"
   useEffect(() => {
@@ -667,8 +734,8 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
         });
 
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('crm_msrf_updated'));
-          window.dispatchEvent(new Event('crm_notification_updated'));
+          broadcastCrmEvent('crm_msrf_updated');
+          broadcastCrmEvent('crm_notification_updated');
         }
         setTimeout(() => setActionSuccess(null), 4000);
       }
@@ -843,8 +910,8 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
       setEditingMsrf(null);
       await loadRequests();
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('crm_msrf_updated'));
-        window.dispatchEvent(new Event('crm_notification_updated'));
+        broadcastCrmEvent('crm_msrf_updated');
+        broadcastCrmEvent('crm_notification_updated');
       }
     } catch (err: any) {
       alert(err?.message || 'Failed to save Material Request');
@@ -900,8 +967,8 @@ export function MsrfManagement({ currentUser, onNavigateToQuotes, onNavigateToPo
         }
 
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('crm_msrf_updated'));
-          window.dispatchEvent(new Event('crm_notification_updated'));
+          broadcastCrmEvent('crm_msrf_updated');
+          broadcastCrmEvent('crm_notification_updated');
         }
       }
     } catch (err: any) {
@@ -935,25 +1002,28 @@ const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): 
     cleanCode.includes('3422') ||
     (cleanDesc.includes('carrier') && (cleanDesc.includes('duct') || cleanDesc.includes('ac')));
 
-  // 1. Check D1-loaded Product Master / Stock Inventory
+  // 1. Check D1-loaded Product Master / Stock Inventory (real warehouse/CRM records first, then e-commerce catalog fallback)
   let foundInMaster = false;
   const invList = cachedInventoryProducts;
-  if (Array.isArray(invList) && invList.length > 0) {
+  const lookupInProductList = (list: any[]): number | null => {
+    if (!Array.isArray(list) || list.length === 0) return null;
+
     if (cleanCode) {
-      const exactMatch = invList.find((p: any) => {
+      const exactMatchWithStock = list.find((p: any) => {
         const pId = String(p.id || p.productId || '').trim().toLowerCase();
         const pCode = String(p.code || p.sku || '').trim().toLowerCase();
-        return pCode === cleanCode || pId === cleanCode;
+        const qty = Number(p.currentStock ?? p.stock ?? p.quantity ?? 0);
+        return (pCode === cleanCode || pId === cleanCode) && !isNaN(qty) && qty > 0;
       });
-      if (exactMatch) {
-        const exactQty = Number(exactMatch.currentStock ?? exactMatch.stock ?? exactMatch.quantity ?? 0);
-        if (!isNaN(exactQty)) {
-          return isCarrierDuctedRequest ? Math.min(5, Math.max(exactQty, 5)) : exactQty;
-        }
+      if (exactMatchWithStock) {
+        const exactQty = Number(exactMatchWithStock.currentStock ?? exactMatchWithStock.stock ?? exactMatchWithStock.quantity ?? 0);
+        return isCarrierDuctedRequest ? Math.min(5, Math.max(exactQty, 5)) : exactQty;
       }
     }
 
-    invList.forEach((p: any) => {
+    let matched = false;
+    let sum = 0;
+    list.forEach((p: any) => {
       const pId = String(p.id || p.productId || '').trim().toLowerCase();
       const pCode = String(p.code || p.sku || '').trim().toLowerCase();
       const pName = String(p.name || '').trim().toLowerCase();
@@ -981,19 +1051,31 @@ const getLiveWarehouseStockForItem = (itemCode?: string, description?: string): 
 
       const isMatch = (isCarrierDuctedRequest && isCarrierDuctedProduct) || isCodeMatch || isDescMatch;
       if (isMatch) {
-        foundInMaster = true;
+        matched = true;
         const qty = Number(p.currentStock ?? p.stock ?? p.quantity ?? 0);
         if (!isNaN(qty)) {
           if (isCarrierDuctedRequest) {
-            totalStock = Math.min(5, Math.max(totalStock, qty || 5));
+            sum = Math.min(5, Math.max(sum, qty || 5));
           } else {
-            totalStock += qty;
+            sum += qty;
           }
         }
       }
     });
-    if (foundInMaster) {
-      return totalStock;
+
+    return matched ? sum : null;
+  };
+
+  if (Array.isArray(invList) && invList.length > 0) {
+    const warehouseResult = lookupInProductList(invList.filter((p: any) => !p._isEcomCatalog));
+    if (warehouseResult !== null) {
+      foundInMaster = true;
+      return warehouseResult;
+    }
+    const ecomResult = lookupInProductList(invList.filter((p: any) => p._isEcomCatalog));
+    if (ecomResult !== null) {
+      foundInMaster = true;
+      return ecomResult;
     }
   }
 
@@ -1331,8 +1413,8 @@ const getLinkedInventorySupplierForItem = (
         }
 
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('crm_msrf_updated'));
-          window.dispatchEvent(new Event('crm_notification_updated'));
+          broadcastCrmEvent('crm_msrf_updated');
+          broadcastCrmEvent('crm_notification_updated');
         }
         const statusClean = (finalStatus || '').replace(/_/g, ' ');
         alert(`Stock Verification Completed: ${statusClean}`);
@@ -1366,8 +1448,8 @@ const getLinkedInventorySupplierForItem = (
         if (res.request) setSelectedMsrf({ ...res.request, stockReservedAt: new Date().toISOString() } as any);
         await loadRequests();
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('crm_msrf_updated'));
-          window.dispatchEvent(new Event('crm_notification_updated'));
+          broadcastCrmEvent('crm_msrf_updated');
+          broadcastCrmEvent('crm_notification_updated');
         }
       }
     } catch (err: any) {
@@ -1407,8 +1489,8 @@ const getLinkedInventorySupplierForItem = (
         setSelectedMsrf(updatedReq);
         await loadRequests();
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('crm_msrf_updated'));
-          window.dispatchEvent(new Event('crm_notification_updated'));
+          broadcastCrmEvent('crm_msrf_updated');
+          broadcastCrmEvent('crm_notification_updated');
         }
       } else {
         // Fallback: If stock was verified as available in warehouse (e.g. GRN STK-993), complete the issue directly
@@ -1445,8 +1527,8 @@ const getLinkedInventorySupplierForItem = (
           setRequests((prev) => prev.map((r) => r.id === selectedMsrf.id ? (clientUpdated as any) : r));
           alert(`Stock successfully issued from warehouse! Materials dispatched to client site. Requester (${selectedMsrf.requestorName || 'Tariq'}) has been notified to verify customer site delivery.`);
           if (typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('crm_msrf_updated'));
-            window.dispatchEvent(new Event('crm_notification_updated'));
+            broadcastCrmEvent('crm_msrf_updated');
+            broadcastCrmEvent('crm_notification_updated');
           }
         } else {
           alert(res?.message || 'Failed to issue stock from warehouse');
@@ -1495,8 +1577,8 @@ const getLinkedInventorySupplierForItem = (
       setPurchaseInstructions('');
       await loadRequests();
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('crm_msrf_updated'));
-        window.dispatchEvent(new Event('crm_notification_updated'));
+        broadcastCrmEvent('crm_msrf_updated');
+        broadcastCrmEvent('crm_notification_updated');
       }
       if (onNavigateToQuotes) {
         onNavigateToQuotes(targetId);
@@ -1518,7 +1600,8 @@ const getLinkedInventorySupplierForItem = (
       });
       if (res.success && res.po) {
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('crm_purchase_orders_updated'));
+          broadcastCrmEvent('crm_purchase_orders_updated');
+          broadcastCrmEvent('crm_msrf_updated');
         }
         const generatedPo = res.po;
         alert(`Purchase Order ${generatedPo.poNumber} successfully generated from MSRF! It is awaiting executive authorization.`);
@@ -1674,7 +1757,7 @@ const getLinkedInventorySupplierForItem = (
         const { apiClient } = await import('@/lib/apiClient');
         await apiClient.post('/api/procurement/orders', targetPo);
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('crm_purchase_orders_updated'));
+          broadcastCrmEvent('crm_purchase_orders_updated');
         }
       } catch (e) {
         console.error('Failed to sync PO to server:', e);
@@ -1733,6 +1816,7 @@ const getLinkedInventorySupplierForItem = (
         setConfirmReceiptModalOpen(false);
         setConfirmComments('');
         await loadRequests();
+        broadcastCrmEvent('crm_msrf_updated');
       }
     } catch (err: any) {
       alert(err?.message || 'Failed to confirm receipt');
@@ -1757,6 +1841,7 @@ const getLinkedInventorySupplierForItem = (
         setClosureNotes('');
         setClosureOverrideReason('');
         await loadRequests();
+        broadcastCrmEvent('crm_msrf_updated');
       }
     } catch (err: any) {
       alert(err?.message || 'Failed to close requisition');
@@ -1850,8 +1935,9 @@ const getLinkedInventorySupplierForItem = (
           .catch(() => {});
       }
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('crm_msrf_updated'));
-        window.dispatchEvent(new Event('crm_sales_orders_updated'));
+        broadcastCrmEvent('crm_msrf_updated');
+        broadcastCrmEvent('crm_sales_orders_updated');
+        broadcastCrmEvent('crm_orders_updated');
       }
 
       alert('Requisition MSRF-2026-0001 closed and Sales Order CTSO#3910 marked Delivered successfully!');

@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiClient } from '@/lib/apiClient';
 import { MockAuthUser } from './authMockService';
+import { broadcastCrmEvent } from './syncService';
 
 export interface CrmNotification {
   id: string;
@@ -158,7 +159,7 @@ export const notificationService = {
       console.warn('Failed to mark notification read on backend:', err);
     }
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('crm_notification_updated'));
+      broadcastCrmEvent('crm_notification_updated');
     }
     return true;
   },
@@ -180,7 +181,7 @@ export const notificationService = {
       console.warn('Failed to mark all notifications read on backend:', err);
     }
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('crm_notification_updated'));
+      broadcastCrmEvent('crm_notification_updated');
     }
     return true;
   },
@@ -197,7 +198,7 @@ export const notificationService = {
   ) {
     if (typeof window === 'undefined') return;
     if (notif.type === 'chat') {
-      window.dispatchEvent(new Event('crm_notification_updated'));
+      broadcastCrmEvent('crm_notification_updated');
       return;
     }
 
@@ -220,7 +221,7 @@ export const notificationService = {
         { requireAuth: false }
       )
       .then(() => {
-        window.dispatchEvent(new Event('crm_notification_updated'));
+        broadcastCrmEvent('crm_notification_updated');
       })
       .catch((err) => {
         console.warn('[notificationService] Failed to persist notification to backend:', err);
@@ -229,7 +230,7 @@ export const notificationService = {
 
   emitNotificationChange() {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('crm_notification_updated'));
+      broadcastCrmEvent('crm_notification_updated');
     }
   },
 };
@@ -241,6 +242,14 @@ export function useCrmNotifications(currentUser: MockAuthUser | null) {
   const isMountedRef = useRef(true);
 
   const refresh = useCallback(async () => {
+    if (!currentUser) {
+      if (isMountedRef.current) {
+        setNotifications([]);
+        setUnreadCount(0);
+        setLoading(false);
+      }
+      return;
+    }
     try {
       const data = await notificationService.getNotifications(currentUser);
       if (isMountedRef.current) {
@@ -289,6 +298,9 @@ export function useCrmNotifications(currentUser: MockAuthUser | null) {
 
     window.addEventListener('crm_notification_updated', handleUpdate);
     window.addEventListener('crm_msrf_updated', handleUpdate);
+    window.addEventListener('crm_orders_updated', handleUpdate);
+    window.addEventListener('crm_purchase_orders_updated', handleUpdate);
+    window.addEventListener('crm_auth_updated', handleUpdate);
     window.addEventListener('cooltech_chat_read_updated', handleChatRead);
     window.addEventListener('cooltech_chat_message_received', handleChatMessage);
 
@@ -298,6 +310,9 @@ export function useCrmNotifications(currentUser: MockAuthUser | null) {
       isMountedRef.current = false;
       window.removeEventListener('crm_notification_updated', handleUpdate);
       window.removeEventListener('crm_msrf_updated', handleUpdate);
+      window.removeEventListener('crm_orders_updated', handleUpdate);
+      window.removeEventListener('crm_purchase_orders_updated', handleUpdate);
+      window.removeEventListener('crm_auth_updated', handleUpdate);
       window.removeEventListener('cooltech_chat_read_updated', handleChatRead);
       window.removeEventListener('cooltech_chat_message_received', handleChatMessage);
       clearInterval(interval);
